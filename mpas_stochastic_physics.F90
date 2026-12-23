@@ -3,6 +3,7 @@ module mpas_stochastic_physics
   use mpi_f08
   use mpas_pool_routines
   use mpas_log, only : mpas_log_write, mpas_log_info
+  use stochy_namelist_def, only : n_var_spp, spp_var_list, spp_prt_list, spp_stddev_cutoff, spp_tau, spp_lscale
   implicit none
 
 !local pointers:
@@ -10,6 +11,7 @@ module mpas_stochastic_physics
                                   mesh,         &
                                   state,        &
                                   tend_physics, &
+                                  diag_physics, &
                                   atm_input,    &
                                   sfc_input
 
@@ -32,7 +34,8 @@ module mpas_stochastic_physics
 
   logical, pointer :: do_sppt_config, do_skeb_config, do_shum_config, do_spp_config 
   logical :: do_sppt = .true.
-  logical :: do_skeb, do_shum, do_spp 
+  logical :: do_skeb, do_shum
+  logical :: do_spp = .true.
 
   real(kind=RKIND), dimension(:),pointer:: lonCell, latCell
   real(kind=RKIND), dimension(:,:),pointer:: stoch_pat_sppt  ! stoch(nVertLevels, nCells)
@@ -62,7 +65,9 @@ module mpas_stochastic_physics
   public stochastic_physics_pattern_init
   public stochastic_physics_pattern_adv
   public stochastic_physics_pattern_apply
+  public stochastic_physics_spp_adv
   public dosppt
+  public dospp
 
   contains
 
@@ -106,11 +111,15 @@ module mpas_stochastic_physics
     call mpas_log_write('--- enter stochastic_physics_pattern_init( )')
 
     call mpas_pool_get_config(configPool, 'do_sppt', do_sppt_config)
+    call mpas_pool_get_config(configPool, 'do_spp', do_spp_config)
 
     if (do_sppt_config .eqv. .false.) then
       call mpas_log_write('    do_sppt is false, do not perturb physics tendencies.')
-      return
     endif
+    if (do_spp_config .eqv. .false.) then
+      call mpas_log_write('    do_spp is false, do not perturb physics parameters.')
+    endif
+    if ((do_sppt_config .eqv. .false.) .and. (do_spp_config .eqv. .false.)) return
 
     call mpas_pool_get_config(configPool, 'config_dt', dt)
     call mpas_pool_get_config(configPool, 'config_spptint', spptint)
@@ -161,6 +170,7 @@ module mpas_stochastic_physics
         maxblk = nCells
       endif 
       call mpas_pool_get_subpool(block%structs,'tend_physics' ,tend_physics)
+      call mpas_pool_get_subpool(block%structs,'diag_physics' ,diag_physics)
       call mpas_pool_get_array(tend_physics,'stoch_pattern_sppt',stoch_pat_sppt)
       call mpas_pool_get_array(tend_physics,'stoch_pattern_gg',stoch_pat_gg)
       stoch_pat_sppt(:,:) = real(domain%dminfo%my_proc_id, kind=RKIND)
@@ -210,6 +220,20 @@ module mpas_stochastic_physics
            iret, new_line('a')
       call mpas_log_write(msg)
       stop trim(msg)
+    endif
+
+    if (do_spp_config) then
+      if (n_var_spp > 0) then
+        allocate(spp_wts(1, maxblk, nVertLevels, n_var_spp))
+        do i = 1, n_var_spp
+          call mpas_log_write('    SPP pattern $i: ' // trim(spp_var_list(i)) // &
+                              ', prt = $r, cutoff = $r, tau = $r, lscale = $r', intArgs=(/i/), &
+                              realArgs=real((/spp_prt_list(i), spp_stddev_cutoff(i), spp_tau(i), spp_lscale(i)/), RKIND))
+        enddo
+      else
+        do_spp = .false.
+        call mpas_log_write('    do_spp is true, but no config_spp_* scheme is on.', messageType=MPAS_LOG_WARN)
+      endif
     endif
 !
 ! The subroutine stochastic_physics_pattern_apply() can apply perturbations
@@ -326,6 +350,39 @@ module mpas_stochastic_physics
     deallocate(st_pat)
 
   end subroutine stochastic_physics_pattern_adv
+
+   !***********************************************************************
+   !
+   !  routine stochastic_physics_spp_adv
+   !
+   !> \brief   SPP pattern advance routine
+   !> \details
+   !>  This routine advances the SPP patterns and copies the pattern of
+   !>  each SPP scheme to its field stoch_pattern_spp_<scheme> in diag_physics.
+   !
+   !-----------------------------------------------------------------------
+  subroutine stochastic_physics_spp_adv (ts_ct)
+
+    use stochastic_physics_m,  only: run_stochastic_physics_spp
+    implicit none
+
+    integer, intent(in) :: ts_ct
+
+    real(kind=RKIND), dimension(:,:), pointer:: stoch_pat_spp
+    logical :: spp_updated
+    integer :: k, v
+
+    call run_stochastic_physics_spp(nVertLevels, ts_ct, blksz, spp_wts, spp_updated)
+    if (.not. spp_updated) return
+
+    do v = 1, n_var_spp
+      call mpas_pool_get_array(diag_physics, 'stoch_pattern_spp_' // trim(spp_var_list(v)), stoch_pat_spp)
+      do k = 1, nVertLevels
+        stoch_pat_spp(k,1:nCells) = real(spp_wts(1,1:nCells,k,v), kind=RKIND)
+      enddo
+    enddo
+
+  end subroutine stochastic_physics_spp_adv
 
    !***********************************************************************
    !
@@ -602,6 +659,14 @@ module mpas_stochastic_physics
      endif 
 
    end function dosppt
+
+   logical function dospp(domain)
+     type(domain_type),intent(in):: domain
+
+     call mpas_pool_get_config(domain % blocklist % configs, 'do_spp', do_spp_config)
+     dospp = do_spp_config .and. do_spp
+
+   end function dospp
 
    subroutine char_array_to_str(char_array, str, separator, quote_elems)
      character(len=*), dimension(:), intent(in) :: char_array

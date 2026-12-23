@@ -101,5 +101,145 @@
                      description="true: read in pattern, falser : init from seed"
                      possible_values="Logical values"/>
 
+                <nml_option name="do_spp" type="logical" default_value="false"
+                     units="-"
+                     description="logical flag for SPP (stochastically perturbed parameterizations); false turns off every config_spp_* scheme"
+                     possible_values="logical values"/>
+
+                <nml_option name="config_sppint" type="integer" default_value="0"
+                     units="seconds"
+                     description="interval to advance the SPP perturbation patterns (0: every time step); must be 0 or a multiple of config_dt"
+                     possible_values="Non-negative integer"/>
+
+                <nml_option name="config_spp_hgt_top1" type="real" default_value="15000"
+                     units="meters"
+                     description="SPP tapering starting height, for all SPP schemes"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_hgt_top2" type="real" default_value="27000"
+                     units="meters"
+                     description="SPP tapering ending height, for all SPP schemes"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_pbl" type="integer" default_value="0"
+                     units="-"
+                     description="SPP for the MYNN PBL schemes"
+                     possible_values="`0: off',`1: on'"/>
+
+                <nml_option name="config_spp_pbl_prt" type="real" default_value="0.2"
+                     units="-"
+                     description="SPP pbl perturbation amplitude"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_pbl_tau" type="real" default_value="21600"
+                     units="seconds"
+                     description="SPP pbl pattern time scale"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_pbl_lscale" type="real" default_value="150000"
+                     units="meters"
+                     description="SPP pbl pattern length scale"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_pbl_stddev_cutoff" type="real" default_value="1.5"
+                     units="-"
+                     description="clip the SPP pbl pattern at +/- this many standard deviations (0: no clipping)"
+                     possible_values="Non-negative values"/>
+
+                <nml_option name="config_iseed_spp_pbl" type="character" default_value="2026010112004"
+                     units="-"
+                     description="SPP pbl pattern seed (0: use the system clock)"
+                     possible_values="Eight-byte integer in string format"/>
+
+                <nml_option name="config_spp_sfc" type="integer" default_value="0"
+                     units="-"
+                     description="SPP for the MYNN surface layer schemes"
+                     possible_values="`0: off',`1: on'"/>
+
+                <nml_option name="config_spp_sfc_prt" type="real" default_value="0.2"
+                     units="-"
+                     description="SPP sfc perturbation amplitude"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_sfc_tau" type="real" default_value="21600"
+                     units="seconds"
+                     description="SPP sfc pattern time scale"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_sfc_lscale" type="real" default_value="150000"
+                     units="meters"
+                     description="SPP sfc pattern length scale"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_sfc_stddev_cutoff" type="real" default_value="1.5"
+                     units="-"
+                     description="clip the SPP sfc pattern at +/- this many standard deviations (0: no clipping)"
+                     possible_values="Non-negative values"/>
+
+                <nml_option name="config_iseed_spp_sfc" type="character" default_value="2026010112005"
+                     units="-"
+                     description="SPP sfc pattern seed (0: use the system clock)"
+                     possible_values="Eight-byte integer in string format"/>
+
+                <nml_option name="config_spp_mp" type="integer" default_value="0"
+                     units="-"
+                     description="SPP for TEMPO microphysics; bitmask: 1 = graupel intercept (no effect when config_tempo_hailaware = true), 2 = cloud droplet shape parameter, 4 = droplet activation and dust ice nucleation (aerosol-aware only); values add, e.g. 7 = all"
+                     possible_values="0-7"/>
+
+                <nml_option name="config_spp_mp_prt" type="real" default_value="0.75"
+                     units="-"
+                     description="SPP mp perturbation amplitude"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_mp_tau" type="real" default_value="21600"
+                     units="seconds"
+                     description="SPP mp pattern time scale"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_mp_lscale" type="real" default_value="150000"
+                     units="meters"
+                     description="SPP mp pattern length scale"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_mp_stddev_cutoff" type="real" default_value="2.5"
+                     units="-"
+                     description="clip the SPP mp pattern at +/- this many standard deviations (0: no clipping); config_spp_mp option 4 requires a value > 0"
+                     possible_values="Non-negative values"/>
+
+                <nml_option name="config_iseed_spp_mp" type="character" default_value="2026010112006"
+                     units="-"
+                     description="SPP mp pattern seed (0: use the system clock)"
+                     possible_values="Eight-byte integer in string format"/>
+
+                <nml_option name="config_spp_rad" type="integer" default_value="0"
+                     units="-"
+                     description="SPP for the RRTMG cloud effective radii of cloud water, cloud ice, and snow, re = re*(1 - pattern); requires config_microp_re = true"
+                     possible_values="`0: off',`1: on'"/>
+
+                <nml_option name="config_spp_rad_prt" type="real" default_value="0.2"
+                     units="-"
+                     description="SPP rad perturbation amplitude"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_rad_tau" type="real" default_value="21600"
+                     units="seconds"
+                     description="SPP rad pattern time scale"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_rad_lscale" type="real" default_value="150000"
+                     units="meters"
+                     description="SPP rad pattern length scale"
+                     possible_values="Positive values"/>
+
+                <nml_option name="config_spp_rad_stddev_cutoff" type="real" default_value="1.5"
+                     units="-"
+                     description="clip the SPP rad pattern at +/- this many standard deviations (0: no clipping)"
+                     possible_values="Non-negative values"/>
+
+                <nml_option name="config_iseed_spp_rad" type="character" default_value="2026010112007"
+                     units="-"
+                     description="SPP rad pattern seed (0: use the system clock)"
+                     possible_values="Eight-byte integer in string format"/>
+
         </nml_record>
 

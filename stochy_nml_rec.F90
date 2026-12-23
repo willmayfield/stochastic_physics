@@ -79,6 +79,16 @@ module stochy_nml_rec
       logical, pointer :: config_do_skeb
       logical, pointer :: config_stochini
 
+      character (len=3), dimension(4), parameter :: spp_schemes = (/'pbl','sfc','mp ','rad'/)
+      logical, pointer :: config_do_spp
+      integer, pointer :: config_sppint, config_spp
+      real (kind=RKIND), pointer :: config_spp_hgt_top1, config_spp_hgt_top2
+      real (kind=RKIND), pointer :: config_spp_prt, config_spp_tau, config_spp_lscale
+      real (kind=RKIND), pointer :: config_spp_stddev_cutoff
+      character (len=StrKIND), pointer :: config_iseed_spp
+      character (len=StrKIND) :: spp_name
+      integer :: n, spp_max
+
 !     spectral resolution defintion
       ntrunc=-999
       lon_s=-999
@@ -171,8 +181,53 @@ module stochy_nml_rec
 
       r_earth  =6.3712e+6      ! radius of earth (m)
       tol=0.01  ! tolerance for calculations
-      if (sppt(1) > 0 ) then
-        do_sppt=.true.
+      if (.not. do_sppt) sppt(:) = -999.
+
+! SPP: one pattern for each config_spp_* scheme that is on
+      do_spp = .false.
+      n_var_spp = 0
+      call mpas_pool_get_config(configPool, 'do_spp', config_do_spp)
+      if (config_do_spp) then
+        do n = 1, size(spp_schemes)
+          spp_name = 'config_spp_' // trim(spp_schemes(n))
+          call mpas_pool_get_config(configPool, trim(spp_name), config_spp)
+          if (config_spp == 0) cycle
+          spp_max = 1
+          if (trim(spp_schemes(n)) == 'mp') spp_max = 7
+          if (config_spp < 0 .or. config_spp > spp_max) &
+            call mpas_log_write(trim(spp_name) // ' = $i is outside 0-$i', intArgs=(/config_spp,spp_max/), &
+                                messageType=MPAS_LOG_CRIT)
+          call mpas_pool_get_config(configPool, trim(spp_name) // '_prt', config_spp_prt)
+          call mpas_pool_get_config(configPool, trim(spp_name) // '_tau', config_spp_tau)
+          call mpas_pool_get_config(configPool, trim(spp_name) // '_lscale', config_spp_lscale)
+          call mpas_pool_get_config(configPool, trim(spp_name) // '_stddev_cutoff', config_spp_stddev_cutoff)
+          call mpas_pool_get_config(configPool, 'config_iseed_spp_' // trim(spp_schemes(n)), config_iseed_spp)
+          if (config_spp_prt <= 0. .or. config_spp_tau <= 0. .or. config_spp_lscale <= 0. .or. &
+              config_spp_stddev_cutoff < 0.) &
+            call mpas_log_write(trim(spp_name) // '_prt, _tau, and _lscale must be positive, and ' // &
+                                trim(spp_name) // '_stddev_cutoff must not be negative', messageType=MPAS_LOG_CRIT)
+
+          n_var_spp = n_var_spp + 1
+          spp_var_list(n_var_spp) = trim(spp_schemes(n))
+          spp_prt_list(n_var_spp) = real(config_spp_prt, kind=kind_dbl_prec)
+          spp_tau(n_var_spp) = real(config_spp_tau, kind=kind_dbl_prec)
+          spp_lscale(n_var_spp) = real(config_spp_lscale, kind=kind_dbl_prec)
+          spp_stddev_cutoff(n_var_spp) = real(config_spp_stddev_cutoff, kind=kind_dbl_prec)
+          read(config_iseed_spp, *, iostat=io_stat) iseed_spp(n_var_spp)
+          if (io_stat /= 0) print*, 'String to integer failed, spp seed IOSTAT value:', io_stat
+        enddo
+        do_spp = (n_var_spp > 0)
+        if (do_spp .and. stochini) &
+          call mpas_log_write('do_spp = true does not support config_stochini = true', messageType=MPAS_LOG_CRIT)
+
+        call mpas_pool_get_config(configPool, 'config_sppint', config_sppint)
+        call mpas_pool_get_config(configPool, 'config_spp_hgt_top1', config_spp_hgt_top1)
+        call mpas_pool_get_config(configPool, 'config_spp_hgt_top2', config_spp_hgt_top2)
+        sppint = real(config_sppint, kind=kind_dbl_prec)
+        spp_hgt_top1 = real(config_spp_hgt_top1, kind=kind_dbl_prec)
+        spp_hgt_top2 = real(config_spp_hgt_top2, kind=kind_dbl_prec)
+        if (spp_hgt_top2 <= spp_hgt_top1) &
+          call mpas_log_write('config_spp_hgt_top2 must be greater than config_spp_hgt_top1', messageType=MPAS_LOG_CRIT)
       endif
 
       if (do_sppt) then
@@ -187,6 +242,13 @@ module stochy_nml_rec
           endif
       endif 
 
+      if (do_spp) then
+          if (sppint == 0.) sppint=deltim
+          nsspp=nint(sppint/deltim)                                ! sppint in seconds
+          if(nsspp<=0 .or. abs(nsspp-sppint/deltim)>tol) &
+            call mpas_log_write('config_sppint must be 0 or a multiple of config_dt', messageType=MPAS_LOG_CRIT)
+      endif
+
 !calculate ntrunc if not supplied
       if (ntrunc .LT. 1) then  
 #ifdef STOCH_PHYS_DIAG
@@ -196,6 +258,9 @@ module stochy_nml_rec
         l_min=circ
         do k=1,5
            if (sppt(k).GT.0) l_min=min(sppt_lscale(k),l_min)
+        enddo
+        do k=1,n_var_spp
+           l_min=min(spp_lscale(k),l_min)
         enddo
         ntrunc=circ/l_min
 #ifdef STOCH_PHYS_DIAG

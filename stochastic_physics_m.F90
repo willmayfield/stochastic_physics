@@ -14,6 +14,7 @@ private
 
 public :: init_stochastic_physics
 public :: run_stochastic_physics
+public :: run_stochastic_physics_spp
 
 contains
 
@@ -28,7 +29,7 @@ subroutine init_stochastic_physics(domain, levs, blksz, dtp, sppt_amp, &
 !use stochy_internal_state_moa
 use stochy_data_mod, only : init_stochdata,gg_lats,gg_lons,nsppt, &
                             rad2deg,INTTYP,wlon,rnlat,gis_stochy, &
-                            vfact_sppt,sl
+                            vfact_sppt,vfact_spp,sl
 use stochy_namelist_def
 use spectral_transforms,only:colrad_a,latg,lonf,skeblevs
 use mpi_wrapper, only : mpi_wrapper_initialize,mype,npes,is_rootpe, mp_bcst
@@ -92,7 +93,7 @@ endif
 ! update remaining model configuration parameters from namelist
 !use_zmtnblck_out=use_zmtnblck
 
-if  (.NOT. do_sppt) return
+if  (.NOT. do_sppt .AND. .NOT. do_spp) return
 
 if (is_rootpe()) then
 #ifdef STOCH_PHYS_DIAG
@@ -138,6 +139,21 @@ if (is_rootpe()) print*, 'sppt_sfclimit:', sppt_sfclimit
    endif
 #endif
    sppt_amp=sqrt(SUM(sppt(1:nsppt)**2))
+endif
+
+if (do_spp) then
+   if (is_rootpe()) call find_ktop(zk, levs+1, spp_hgt_top1, spp_hgt_top2, k_top)
+   call mp_bcst(k_top, 2)
+   allocate(vfact_spp(levs))
+   do k=1,levs
+      if (k .lt. k_top(1)) then
+          vfact_spp(k) = 1.0
+      elseif (k .gt. k_top(2)) then
+          vfact_spp(k) = 0.0
+      else
+         vfact_spp(k) = 1.0 - (real(k)-real(k_top(1)))/(real(k_top(2)) - real(k_top(1)))
+      endif
+   enddo
 endif
 
 
@@ -233,6 +249,47 @@ deallocate(tmp_wts)
 
 end subroutine run_stochastic_physics
 
+!>@brief The subroutine 'run_stochastic_physics_spp' advances the SPP patterns
+!! every nsspp time steps and returns them tapered, clipped, and scaled
+subroutine run_stochastic_physics_spp(levs, kdt, blksz, spp_wts, spp_updated)
+
+use stochy_data_mod, only : rpattern_spp,nspp,gis_stochy,vfact_spp
+use get_stochy_pattern_mod, only : get_random_pattern_spp
+use stochy_namelist_def, only : do_spp,nsspp,n_var_spp,spp_stddev_cutoff,spp_prt_list
+implicit none
+
+integer,              intent(in)    :: levs, kdt
+integer,              intent(in)    :: blksz(:)
+real(kind=kind_phys), intent(inout) :: spp_wts(:,:,:,:)
+logical,              intent(out)   :: spp_updated
+
+real(kind_dbl_prec),allocatable :: tmp_spp_wts(:,:,:)
+integer :: k, v, blk, length
+
+spp_updated = .false.
+if (.NOT. do_spp) return
+if (mod(kdt,nsspp) /= 1 .and. nsspp /= 1) return
+
+allocate(tmp_spp_wts(gis_stochy%nx,gis_stochy%ny,n_var_spp))
+call get_random_pattern_spp(rpattern_spp,nspp,gis_stochy,tmp_spp_wts)
+DO v=1,n_var_spp
+   DO blk=1,size(blksz)
+      length=blksz(blk)
+      DO k=1,levs
+         if (spp_stddev_cutoff(v).gt.0.0) then
+            spp_wts(blk,1:length,k,v)=MAX(MIN(tmp_spp_wts(1:length,blk,v)*vfact_spp(k),spp_stddev_cutoff(v)), &
+                                          -1.0*spp_stddev_cutoff(v))*spp_prt_list(v)
+         else
+            spp_wts(blk,1:length,k,v)=tmp_spp_wts(1:length,blk,v)*vfact_spp(k)*spp_prt_list(v)
+         endif
+      ENDDO
+   ENDDO
+ENDDO
+deallocate(tmp_spp_wts)
+spp_updated = .true.
+
+end subroutine run_stochastic_physics_spp
+
 subroutine find_ktop(zk, nvlsp1, hgt_top1, hgt_top2, k_top)
   real(kind=kind_phys), intent(in) :: zk(nvlsp1)
   real(kind=kind_dbl_prec), intent(in) :: hgt_top1, hgt_top2 
@@ -241,11 +298,12 @@ subroutine find_ktop(zk, nvlsp1, hgt_top1, hgt_top2, k_top)
 
   integer :: k
 
+  k_top = nvlsp1
   do k = 1, nvlsp1-1
-    if (zk(k) < hgt_top1 .and. zk(k+1) > hgt_top1) then
+    if (zk(k) < hgt_top1 .and. zk(k+1) >= hgt_top1) then
        k_top(1) = k
     endif
-    if (zk(k) < hgt_top2 .and. zk(k+1) > hgt_top2) then
+    if (zk(k) < hgt_top2 .and. zk(k+1) >= hgt_top2) then
        k_top(2) = k+1
     endif
   enddo   
