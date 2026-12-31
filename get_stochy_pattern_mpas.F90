@@ -23,6 +23,10 @@ module get_stochy_pattern_mpas_mod
  ! gaussian grid rows sent to and received from each task for the interpolation
  integer, allocatable, save :: send_rows(:), send_counts(:), send_displs(:)
  integer, allocatable, save :: recv_rows(:), recv_counts(:), recv_displs(:)
+
+ ! gaussian grid rows needed by any task, and the range of their hemispheric row index
+ logical, allocatable, save :: lat_needed(:)
+ integer, save :: ipt_lo, ipt_hi
  contains
 
 !>@brief The subroutine 'get_random_pattern_scalar' converts spherical harmonics to the gaussian grid then interpolates to the target grid
@@ -113,7 +117,8 @@ subroutine scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,datag)
       real(kind=kind_dbl_prec) for_gr_a_1(gis_stochy%lon_dim_a,npatterns,gis_stochy%lats_dim_a)
       real(kind=kind_dbl_prec) for_gr_a_2(lonf,npatterns,gis_stochy%lats_dim_a)
       integer              i,n
-      integer              lan
+      integer              lan,lat
+      if (.not. allocated(lat_needed)) call init_exchange(gis_stochy)
       do n=1,npatterns
          flnev(:,:,n) = rpattern(n)%spec_e(:,:,1)
          flnod(:,:,n) = rpattern(n)%spec_o(:,:,1)
@@ -131,6 +136,8 @@ subroutine scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,datag)
          call rffti_stochy(lonf,fft_table)
       endif
       do lan=1,gis_stochy%lats_node_a
+         lat = gis_stochy%global_lats_a(gis_stochy%ipt_lats_node_a-1+lan)
+         if (.not. lat_needed(lat)) cycle
          do n=1,npatterns
             for_gr_a_2(1,n,lan) = for_gr_a_1(1,n,lan)
             for_gr_a_2(2:lonf,n,lan) = for_gr_a_1(3:lonf+1,n,lan)
@@ -138,8 +145,11 @@ subroutine scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,datag)
          enddo
       enddo
 
+      datag = 0.
       do n=1,npatterns
         do lan=1,gis_stochy%lats_node_a
+          lat = gis_stochy%global_lats_a(gis_stochy%ipt_lats_node_a-1+lan)
+          if (.not. lat_needed(lat)) cycle
           do i=1,lonf
             datag(i,lan,n) = for_gr_a_2(i,n,lan)
           enddo
@@ -150,7 +160,8 @@ subroutine scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,datag)
       end subroutine scalarspect_to_gaugrid
 
 !>@brief The subroutine 'spec_to_four_mpas' is spec_to_four with one dgemm per pattern, as in
-!! spec_to_four with nvars=1, and one alltoall for all patterns
+!! spec_to_four with nvars=1, and one alltoall for all patterns; only the latitudes in
+!! lat_needed are computed and sent
       subroutine spec_to_four_mpas(flnev,flnod,plnev,plnod, &
                                ls_node,                &
                                workdim,four_gr,        &
@@ -225,21 +236,22 @@ subroutine scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,datag)
         indev  = indlsev(l,l)
         indod  = indlsod(l+1,l)
 !
-        lat1 = lat1s_a(l)
+        lat1 = max(lat1s_a(l),ipt_lo)
 
         ! even and odd sums for each pattern, with the same dgemm as spec_to_four with nvars=1
         do nvar=1,nvars
+          if (lat1 > ipt_hi) exit
 #ifdef CESMCOUPLED
-          call dgemm('t', 'n', 2, latg2-lat1+1, (jcap+3-l)/2, &
+          call dgemm('t', 'n', 2, ipt_hi-lat1+1, (jcap+3-l)/2, &
 #else
-          call esmf_dgemm('t', 'n', 2, latg2-lat1+1, (jcap+3-l)/2, &
+          call esmf_dgemm('t', 'n', 2, ipt_hi-lat1+1, (jcap+3-l)/2, &
 #endif
                           cons1, flnev(indev,1,nvar), len_trie_ls, plnev(indev,lat1), &
                           len_trie_ls, cons0,  apev(1,lat1,nvar), 2 )
 #ifdef CESMCOUPLED
-          call dgemm('t', 'n', 2, latg2-lat1+1, (jcap+2-l)/2,  &
+          call dgemm('t', 'n', 2, ipt_hi-lat1+1, (jcap+2-l)/2,  &
 #else
-          call esmf_dgemm('t', 'n', 2, latg2-lat1+1, (jcap+2-l)/2,  &
+          call esmf_dgemm('t', 'n', 2, ipt_hi-lat1+1, (jcap+2-l)/2,  &
 #endif
                           cons1, flnod(indod,1,nvar), len_trio_ls, plnod(indod,lat1), &
                           len_trio_ls, cons0, apod(1,lat1,nvar), 2 )
@@ -258,7 +270,7 @@ subroutine scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,datag)
             ilat  = ilat_list(node) + jj
             lat    = global_lats(ilat)
             ipt_ls = min(lat,latg-lat+1)
-            if ( ipt_ls >= lat1s_a(ls_nodes(j,mype+1)) ) then
+            if ( ipt_ls >= lat1s_a(ls_nodes(j,mype+1)) .and. lat_needed(lat) ) then
               kpts(node) = kpts(node) + 1
               kn = kpts(node)
 !
@@ -287,7 +299,7 @@ subroutine scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,datag)
             lval = ls_nodes(l,node)+1
             do j=1,lats_node
                lat = global_lats(ipt_lats_node-1+j)
-               if ( min(lat,latg-lat+1) >= lat1s_a(lval-1) ) then
+               if ( min(lat,latg-lat+1) >= lat1s_a(lval-1) .and. lat_needed(lat) ) then
                   kptr(node) = kptr(node) + 1
                endif
             enddo
@@ -328,7 +340,7 @@ subroutine scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,datag)
           n2   = lval + lval
           do j=1,lats_node
             lat = global_lats(ipt_lats_node-1+j)
-            if ( min(lat,latg-lat+1) >= lat1s_a(lval-1) ) then
+            if ( min(lat,latg-lat+1) >= lat1s_a(lval-1) .and. lat_needed(lat) ) then
               kptr(node) = kptr(node) + 1
               kn = kptr(node)
               do nv=1,nvars
@@ -516,6 +528,18 @@ subroutine init_exchange(gis_stochy)
     enddo
     recv_counts(node) = n*lonf - recv_displs(node)
     ipt = ipt + gis_stochy%lats_nodes_a(node)
+ enddo
+
+ ! rows needed by any task; the others are not transformed
+ allocate(lat_needed(latg))
+ lat_needed = any(need_all == 1, dim=2)
+ ipt_lo = latg2 + 1
+ ipt_hi = 0
+ do lat=1,latg
+    if (lat_needed(lat)) then
+       ipt_lo = min(ipt_lo, min(lat,latg-lat+1))
+       ipt_hi = max(ipt_hi, min(lat,latg-lat+1))
+    endif
  enddo
 
 end subroutine init_exchange
