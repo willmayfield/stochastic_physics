@@ -6,7 +6,8 @@ module get_stochy_pattern_mpas_mod
  use stochy_data_mod, only : gg_lats, gg_lons, rnlat, wlon
  use stochy_patterngenerator_mod, only: random_pattern, patterngenerator_advance
  use stochy_internal_state_mod, only: stochy_internal_state
- use mpi_wrapper, only : mp_reduce_sum
+ use mpi_wrapper, only : comm, npes
+ use mpi_f08
  implicit none
  private
 
@@ -17,6 +18,10 @@ module get_stochy_pattern_mpas_mod
  ! bilinear interpolation from the gaussian grid to the target grid, as in stochy_la2ga
  integer, allocatable, save :: ip1(:,:), ip2(:,:), jp1(:,:), jp2(:,:), ipole(:,:)
  real(kind=kind_io8), allocatable, save :: wi1j1(:,:), wi2j1(:,:), wi1j2(:,:), wi2j2(:,:), wsumiv(:,:)
+
+ ! gaussian grid rows sent to and received from each task for the interpolation
+ integer, allocatable, save :: send_rows(:), send_counts(:), send_displs(:)
+ integer, allocatable, save :: recv_rows(:), recv_counts(:), recv_displs(:)
  contains
 
 !>@brief The subroutine 'get_random_pattern_scalar' converts spherical harmonics to the gaussian grid then interpolates to the target grid
@@ -30,7 +35,7 @@ subroutine get_random_pattern_scalar(rpattern,npatterns,&
  type(stochy_internal_state)          :: gis_stochy
  integer,intent(in)::   npatterns
 
- integer i,j,lat,n
+ integer n
  real(kind=kind_dbl_prec), dimension(lonf,gis_stochy%lats_node_a,1):: wrk2d
 
  real(kind=kind_dbl_prec), allocatable, dimension(:,:) :: workg
@@ -45,15 +50,7 @@ subroutine get_random_pattern_scalar(rpattern,npatterns,&
  enddo
 
  allocate(workg(lonf,latg))
- workg = 0.
-  do j=1,gis_stochy%lats_node_a
-     lat=gis_stochy%global_lats_a(gis_stochy%ipt_lats_node_a-1+j)
-     do i=1,lonf
-        workg(i,lat) = glolal(i,j)
-     enddo
-  enddo
-
-   call mp_reduce_sum(workg,lonf,latg)
+ call exchange_rows(glolal,gis_stochy,workg)
 
 ! interpolate to cube grid
    call interp_to_cells(workg,gis_stochy,gis_stochy%len,pattern_2d)
@@ -74,7 +71,7 @@ subroutine get_random_pattern_spp(rpattern,npatterns,&
  integer,intent(in)::   npatterns
  integer,intent(in)::   blksz(:)
 
- integer i,j,lat,n
+ integer n
 
  real(kind=kind_dbl_prec), allocatable, dimension(:,:) :: workg
  real (kind=kind_dbl_prec)   glolal(lonf,gis_stochy%lats_node_a)
@@ -86,16 +83,7 @@ subroutine get_random_pattern_spp(rpattern,npatterns,&
     call patterngenerator_advance(rpattern(n),1,.false.)
     call scalarspect_to_gaugrid(rpattern(n),gis_stochy,   &
          glolal,1)
-
- workg = 0.
-  do j=1,gis_stochy%lats_node_a
-     lat=gis_stochy%global_lats_a(gis_stochy%ipt_lats_node_a-1+j)
-     do i=1,lonf
-        workg(i,lat) = glolal(i,j)
-     enddo
-  enddo
-
-   call mp_reduce_sum(workg,lonf,latg)
+    call exchange_rows(glolal,gis_stochy,workg)
 
 ! interpolate to cube grid
    call interp_to_cells(workg,gis_stochy,blksz,pattern_3d(:,:,n))
@@ -268,6 +256,89 @@ subroutine init_interp(gis_stochy)
  enddo
 
 end subroutine init_interp
+
+!>@brief The subroutine 'init_exchange' finds the gaussian grid rows each task needs for its
+!! interpolation and the tasks that compute them
+subroutine init_exchange(gis_stochy)
+
+ implicit none
+ type(stochy_internal_state), intent(in) :: gis_stochy
+
+ integer              :: i,j,lat,node,ipt,n
+ integer              :: need(latg), need_all(latg,npes)
+ integer, allocatable :: my_lats(:)
+
+ if (.not. allocated(wsumiv)) call init_interp(gis_stochy)
+
+ ! rows used by the bilinear interpolation on this task
+ need = 0
+ do j=1,gis_stochy%ny
+    do i=1,gis_stochy%len(j)
+       need(jp1(i,j)) = 1
+       need(jp2(i,j)) = 1
+    enddo
+ enddo
+ call MPI_Allgather(need, latg, MPI_INTEGER, need_all, latg, MPI_INTEGER, comm)
+
+ my_lats = gis_stochy%global_lats_a(gis_stochy%ipt_lats_node_a:gis_stochy%ipt_lats_node_a+gis_stochy%lats_node_a-1)
+ allocate(send_counts(npes), send_displs(npes), recv_counts(npes), recv_displs(npes))
+ allocate(send_rows(count(need_all(my_lats,:) == 1)), recv_rows(count(need == 1)))
+
+ ! rows of this task needed by each task, and rows of each task needed here
+ n = 0
+ do node=1,npes
+    send_displs(node) = n*lonf
+    do j=1,gis_stochy%lats_node_a
+       if (need_all(my_lats(j),node) == 1) then
+          n = n + 1
+          send_rows(n) = j
+       endif
+    enddo
+    send_counts(node) = n*lonf - send_displs(node)
+ enddo
+ n = 0
+ ipt = 1
+ do node=1,npes
+    recv_displs(node) = n*lonf
+    do j=ipt,ipt+gis_stochy%lats_nodes_a(node)-1
+       lat = gis_stochy%global_lats_a(j)
+       if (need(lat) == 1) then
+          n = n + 1
+          recv_rows(n) = lat
+       endif
+    enddo
+    recv_counts(node) = n*lonf - recv_displs(node)
+    ipt = ipt + gis_stochy%lats_nodes_a(node)
+ enddo
+
+end subroutine init_exchange
+
+!>@brief The subroutine 'exchange_rows' copies the gaussian grid rows each task needs from the
+!! tasks that computed them; other rows of workg are not set
+subroutine exchange_rows(glolal,gis_stochy,workg)
+
+ implicit none
+ type(stochy_internal_state), intent(in)  :: gis_stochy
+ real(kind=kind_dbl_prec),    intent(in)  :: glolal(lonf,gis_stochy%lats_node_a)
+ real(kind=kind_dbl_prec),    intent(out) :: workg(lonf,latg)
+
+ real(kind=kind_dbl_prec), allocatable :: sendbuf(:,:), recvbuf(:,:)
+ integer :: n
+
+ if (.not. allocated(recv_rows)) call init_exchange(gis_stochy)
+
+ allocate(sendbuf(lonf,size(send_rows)), recvbuf(lonf,size(recv_rows)))
+ do n=1,size(send_rows)
+    sendbuf(:,n) = glolal(:,send_rows(n))
+ enddo
+ call MPI_Alltoallv(sendbuf, send_counts, send_displs, MPI_DOUBLE_PRECISION, &
+                    recvbuf, recv_counts, recv_displs, MPI_DOUBLE_PRECISION, comm)
+ do n=1,size(recv_rows)
+    workg(:,recv_rows(n)) = recvbuf(:,n)
+ enddo
+ deallocate(sendbuf, recvbuf)
+
+end subroutine exchange_rows
 
 !>@brief The subroutine 'interp_to_cells' interpolates a global gaussian grid field to the first
 !! blksz(j) target grid points of each block j with the weights from init_interp
