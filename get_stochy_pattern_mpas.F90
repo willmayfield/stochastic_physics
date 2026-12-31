@@ -50,7 +50,7 @@ subroutine get_random_pattern_scalar(rpattern,npatterns,&
  enddo
 
  allocate(workg(lonf,latg))
- call exchange_rows(glolal,gis_stochy,workg)
+ call exchange_rows(glolal,gis_stochy,1,workg)
 
 ! interpolate to cube grid
    call interp_to_cells(workg,gis_stochy,gis_stochy%len,pattern_2d)
@@ -73,20 +73,23 @@ subroutine get_random_pattern_spp(rpattern,npatterns,&
 
  integer n
 
- real(kind=kind_dbl_prec), allocatable, dimension(:,:) :: workg
- real (kind=kind_dbl_prec)   glolal(lonf,gis_stochy%lats_node_a)
+ real(kind=kind_dbl_prec), allocatable, dimension(:,:,:) :: workg
+ real (kind=kind_dbl_prec)   glolal(lonf,gis_stochy%lats_node_a,npatterns)
  real(kind=kind_dbl_prec) :: pattern_3d(gis_stochy%nx,gis_stochy%ny,npatterns)
 
- allocate(workg(lonf,latg))
+ allocate(workg(lonf,latg,npatterns))
  do n=1,npatterns
-    glolal = 0.
     call patterngenerator_advance(rpattern(n),1,.false.)
     call scalarspect_to_gaugrid(rpattern(n),gis_stochy,   &
-         glolal,1)
-    call exchange_rows(glolal,gis_stochy,workg)
+         glolal(:,:,n),1)
+ enddo
+
+ ! one exchange for all patterns
+ call exchange_rows(glolal,gis_stochy,npatterns,workg)
 
 ! interpolate to cube grid
-   call interp_to_cells(workg,gis_stochy,blksz,pattern_3d(:,:,n))
+ do n=1,npatterns
+   call interp_to_cells(workg(:,:,n),gis_stochy,blksz,pattern_3d(:,:,n))
  enddo
  deallocate(workg)
 
@@ -313,28 +316,29 @@ subroutine init_exchange(gis_stochy)
 
 end subroutine init_exchange
 
-!>@brief The subroutine 'exchange_rows' copies the gaussian grid rows each task needs from the
-!! tasks that computed them; other rows of workg are not set
-subroutine exchange_rows(glolal,gis_stochy,workg)
+!>@brief The subroutine 'exchange_rows' copies the gaussian grid rows each task needs for nfld
+!! fields from the tasks that computed them; other rows of workg are not set
+subroutine exchange_rows(glolal,gis_stochy,nfld,workg)
 
  implicit none
  type(stochy_internal_state), intent(in)  :: gis_stochy
- real(kind=kind_dbl_prec),    intent(in)  :: glolal(lonf,gis_stochy%lats_node_a)
- real(kind=kind_dbl_prec),    intent(out) :: workg(lonf,latg)
+ integer,                     intent(in)  :: nfld
+ real(kind=kind_dbl_prec),    intent(in)  :: glolal(lonf,gis_stochy%lats_node_a,nfld)
+ real(kind=kind_dbl_prec),    intent(out) :: workg(lonf,latg,nfld)
 
- real(kind=kind_dbl_prec), allocatable :: sendbuf(:,:), recvbuf(:,:)
+ real(kind=kind_dbl_prec), allocatable :: sendbuf(:,:,:), recvbuf(:,:,:)
  integer :: n
 
  if (.not. allocated(recv_rows)) call init_exchange(gis_stochy)
 
- allocate(sendbuf(lonf,size(send_rows)), recvbuf(lonf,size(recv_rows)))
+ allocate(sendbuf(lonf,nfld,size(send_rows)), recvbuf(lonf,nfld,size(recv_rows)))
  do n=1,size(send_rows)
-    sendbuf(:,n) = glolal(:,send_rows(n))
+    sendbuf(:,:,n) = glolal(:,send_rows(n),:)
  enddo
- call MPI_Alltoallv(sendbuf, send_counts, send_displs, MPI_DOUBLE_PRECISION, &
-                    recvbuf, recv_counts, recv_displs, MPI_DOUBLE_PRECISION, comm)
+ call MPI_Alltoallv(sendbuf, send_counts*nfld, send_displs*nfld, MPI_DOUBLE_PRECISION, &
+                    recvbuf, recv_counts*nfld, recv_displs*nfld, MPI_DOUBLE_PRECISION, comm)
  do n=1,size(recv_rows)
-    workg(:,recv_rows(n)) = recvbuf(:,n)
+    workg(:,recv_rows(n),:) = recvbuf(:,:,n)
  enddo
  deallocate(sendbuf, recvbuf)
 
