@@ -56,7 +56,7 @@ subroutine get_random_pattern_scalar(rpattern,npatterns,&
    call mp_reduce_sum(workg,lonf,latg)
 
 ! interpolate to cube grid
-   call interp_to_cells(workg,gis_stochy,pattern_2d)
+   call interp_to_cells(workg,gis_stochy,gis_stochy%len,pattern_2d)
    deallocate(workg)
 
 end subroutine get_random_pattern_scalar
@@ -65,13 +65,14 @@ end subroutine get_random_pattern_scalar
 !to the gaussian grid then interpolates to the target grid
 !>@details This subroutine is for a 2-D (lat-lon) scalar field
 subroutine get_random_pattern_spp(rpattern,npatterns,&
-           gis_stochy,pattern_3d)
+           gis_stochy,blksz,pattern_3d)
 
 ! generate a random pattern for stochastic physics
  implicit none
  type(random_pattern), intent(inout)  :: rpattern(npatterns)
  type(stochy_internal_state)          :: gis_stochy
  integer,intent(in)::   npatterns
+ integer,intent(in)::   blksz(:)
 
  integer i,j,lat,n
 
@@ -97,7 +98,7 @@ subroutine get_random_pattern_spp(rpattern,npatterns,&
    call mp_reduce_sum(workg,lonf,latg)
 
 ! interpolate to cube grid
-   call interp_to_cells(workg,gis_stochy,pattern_3d(:,:,n))
+   call interp_to_cells(workg,gis_stochy,blksz,pattern_3d(:,:,n))
  enddo
  deallocate(workg)
 
@@ -268,13 +269,14 @@ subroutine init_interp(gis_stochy)
 
 end subroutine init_interp
 
-!>@brief The subroutine 'interp_to_cells' interpolates a global gaussian grid field to the target grid
-!! with the weights from init_interp
-subroutine interp_to_cells(workg,gis_stochy,pattern_2d)
+!>@brief The subroutine 'interp_to_cells' interpolates a global gaussian grid field to the first
+!! blksz(j) target grid points of each block j with the weights from init_interp
+subroutine interp_to_cells(workg,gis_stochy,blksz,pattern_2d)
 
  implicit none
  real(kind=kind_io8),         intent(in)  :: workg(lonf,latg)
  type(stochy_internal_state), intent(in)  :: gis_stochy
+ integer,                     intent(in)  :: blksz(:)
  real(kind=kind_dbl_prec),    intent(out) :: pattern_2d(gis_stochy%nx,gis_stochy%ny)
 
  integer              :: i,j
@@ -284,7 +286,7 @@ subroutine interp_to_cells(workg,gis_stochy,pattern_2d)
 
  do j=1,gis_stochy%ny
     pattern_2d(:,j) = 0
-    do i=1,gis_stochy%len(j)
+    do i=1,blksz(j)
        select case (ipole(i,j))
        case (0)
           pattern_2d(i,j) = (wi1j1(i,j)*workg(ip1(i,j),jp1(i,j)) + wi2j1(i,j)*workg(ip2(i,j),jp1(i,j)) + &

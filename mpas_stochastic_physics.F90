@@ -42,7 +42,7 @@ module mpas_stochastic_physics
   real(kind=RKIND), dimension(:,:),pointer:: zgrid  ! zgrid(nVertLevelsP1, nCells)
   real(kind=RKIND), dimension(:,:),pointer:: stoch_pat_gg  ! stoch(lon_for, lat_leg)
   integer, dimension(:), pointer :: blksz
-  integer, pointer :: nCells, nEdges, nVertLevels, nVertLevelsP1
+  integer, pointer :: nCells, nCellsSolve, nEdges, nVertLevels, nVertLevelsP1
   integer, pointer :: lon_f, lat_g
   real(kind=RKIND), pointer :: dt, sppt_1, sppt_2, sppt_3
   real(kind=RKIND), pointer :: sppt_tau_1, sppt_tau_2, sppt_tau_3
@@ -158,6 +158,7 @@ module mpas_stochastic_physics
       nblks = nblks + 1
       call mpas_pool_get_subpool(block%structs,'mesh' ,mesh)
       call mpas_pool_get_dimension(mesh,'nCells',nCells)
+      call mpas_pool_get_dimension(mesh,'nCellsSolve',nCellsSolve)
       call mpas_pool_get_dimension(mesh,'nEdges',nEdges)
       call mpas_pool_get_dimension(mesh, 'nVertLevels', nVertLevels)
       call mpas_pool_get_dimension(mesh, 'nVertLevelsP1', nVertLevelsP1)
@@ -373,13 +374,14 @@ module mpas_stochastic_physics
     logical :: spp_updated
     integer :: k, v
 
-    call run_stochastic_physics_spp(nVertLevels, ts_ct, blksz, spp_wts, spp_updated)
+    ! the SPP physics read only owned cells
+    call run_stochastic_physics_spp(nVertLevels, ts_ct, (/nCellsSolve/), spp_wts, spp_updated)
     if (.not. spp_updated) return
 
     do v = 1, n_var_spp
       call mpas_pool_get_array(diag_physics, 'stoch_pattern_spp_' // trim(spp_var_list(v)), stoch_pat_spp)
       do k = 1, nVertLevels
-        stoch_pat_spp(k,1:nCells) = real(spp_wts(1,1:nCells,k,v), kind=RKIND)
+        stoch_pat_spp(k,1:nCellsSolve) = real(spp_wts(1,1:nCellsSolve,k,v), kind=RKIND)
       enddo
     enddo
 

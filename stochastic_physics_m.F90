@@ -270,7 +270,7 @@ if (.NOT. do_spp) return
 if (mod(kdt,nsspp) /= 1 .and. nsspp /= 1) return
 
 allocate(tmp_spp_wts(gis_stochy%nx,gis_stochy%ny,n_var_spp))
-call get_random_pattern_spp(rpattern_spp,nspp,gis_stochy,tmp_spp_wts)
+call get_random_pattern_spp(rpattern_spp,nspp,gis_stochy,blksz,tmp_spp_wts)
 DO v=1,n_var_spp
    DO blk=1,size(blksz)
       length=blksz(blk)
