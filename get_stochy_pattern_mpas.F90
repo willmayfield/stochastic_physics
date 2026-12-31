@@ -2,7 +2,7 @@
 !! that retrieve the SPPT and SPP random patterns on the MPAS cells
 module get_stochy_pattern_mpas_mod
  use kinddef
- use spectral_transforms, only : latg, lonf, stochy_la2ga, four_to_grid, spec_to_four
+ use spectral_transforms, only : latg, lonf, stochy_la2ga, spec_to_four, rffti_stochy, rfftb_stochy
  use stochy_data_mod, only : gg_lats, gg_lons, rnlat, wlon
  use stochy_patterngenerator_mod, only: random_pattern, patterngenerator_advance
  use stochy_internal_state_mod, only: stochy_internal_state
@@ -11,6 +11,8 @@ module get_stochy_pattern_mpas_mod
  private
 
  public  get_random_pattern_scalar, get_random_pattern_spp
+
+ real(kind=kind_dbl_prec), allocatable, save :: fft_table(:)
  contains
 
 !>@brief The subroutine 'get_random_pattern_scalar' converts spherical harmonics to the gaussian grid then interpolates to the target grid
@@ -137,10 +139,15 @@ subroutine scalarspect_to_gaugrid(rpattern,gis_stochy,datag,n)
                   gis_stochy%ls_nodes,gis_stochy%max_ls_nodes,&
                   gis_stochy%lats_nodes_a,gis_stochy%global_lats_a,&
                   gis_stochy%lats_node_a,gis_stochy%ipt_lats_node_a,1)
+      ! FFT table computed once instead of in every four_to_grid call
+      if (.not. allocated(fft_table)) then
+         allocate(fft_table(44002))
+         call rffti_stochy(lonf,fft_table)
+      endif
       do lan=1,gis_stochy%lats_node_a
-         lat = gis_stochy%global_lats_a(gis_stochy%ipt_lats_node_a-1+lan)
-         call four_to_grid(for_gr_a_1(:,:,lan),for_gr_a_2(:,:,lan),&
-                           gis_stochy%lon_dim_a,1)
+         for_gr_a_2(1,1,lan) = for_gr_a_1(1,1,lan)
+         for_gr_a_2(2:lonf,1,lan) = for_gr_a_1(3:lonf+1,1,lan)
+         call rfftb_stochy(lonf,for_gr_a_2(:,1,lan),fft_table)
       enddo
 
       datag = 0.

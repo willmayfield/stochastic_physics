@@ -9,6 +9,7 @@ module spectral_transforms
       private 
       public :: spec_to_four, four_to_grid,dozeuv_stochy,dezouv_stochy
       public :: initialize_spectral,stochy_la2ga
+      public :: rffti_stochy,rfftb_stochy
 
       integer, public :: ls_dim,            &
               ls_max_node,       &
