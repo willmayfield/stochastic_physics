@@ -302,7 +302,6 @@ module mpas_stochastic_physics
     type(domain_type),intent(inout):: domain
     integer, intent(in) :: ts_ct
 
-    real(kind=kind_phys), dimension(:,:,:),pointer:: st_pat 
     integer :: iret
 
     type(block_type),pointer:: block
@@ -337,20 +336,14 @@ module mpas_stochastic_physics
       call mpas_log_write('--- There are more than one block in this MPI rank! pid = $i', intArgs=(/pid/), messageType=MPAS_LOG_WARN)
     endif
 
-    allocate(st_pat(1, blksz(1), nVertLevels)) 
-    call run_stochastic_physics(nVertLevels, ts_ct, blksz, st_pat, iret)
+    call run_stochastic_physics(nVertLevels, ts_ct, blksz, stoch_pat_sppt, iret)
 !    call run_stochastic_physics(nVertLevels, ts_ct, blksz, st_pat, stoch_pat_gg, iret)
-    if (iret == 0) then ! if pattern is advanced (updated)
-      do k = 1, nVertLevels
-        stoch_pat_sppt(k,1:nCellsSolve) = real(st_pat(1,1:nCellsSolve,k), kind=RKIND)
-      enddo
-    else
+    if (iret /= 0) then ! if pattern is not advanced (updated)
       write(msg, '("Pattern advancement failed:  iret = ", I0, A, "Stopping.")') &
            iret, new_line('a')
       call mpas_log_write(msg)
       stop trim(msg)
     endif
-    deallocate(st_pat)
 
   end subroutine stochastic_physics_pattern_adv
 

@@ -202,13 +202,14 @@ implicit none
 integer,                  intent(in) :: levs, kdt
 integer,                  intent(in) :: blksz(:)
 integer,                  intent(out) :: iret 
-real(kind=kind_phys), intent(inout) :: sppt_wts(:,:,:)
+real(kind=RKIND), intent(inout) :: sppt_wts(:,:)
 !real(kind=RKIND), intent(inout) :: sppt_wts_gg(:,:)  
 
 real(kind_dbl_prec),allocatable :: tmp_wts(:,:)
+real(kind=kind_phys),allocatable :: w(:)
 integer :: k,v
 integer j,ierr,i
-integer :: nblks, blk, length
+integer :: nblks, length
 logical :: do_advance_pattern
 
 if (.NOT. do_sppt) return
@@ -233,15 +234,22 @@ if (do_sppt) then
 #endif
 !      call get_random_pattern_scalar(rpattern_sppt,nsppt,gis_stochy,tmp_wts,sppt_wts_gg)
       call get_random_pattern_scalar(rpattern_sppt,nsppt,gis_stochy,tmp_wts)
-      DO blk=1,nblks
-         length=blksz(blk)
-         DO k=1,levs
-            !sppt_wts(blk,1:len,k)=tmp_wts(blk,1:len)*vfact_sppt(k)
-            sppt_wts(blk,1:length,k)=tmp_wts(1:length,blk)*vfact_sppt(k)
-         ENDDO
-         if (sppt_logit) sppt_wts(blk,:,:) = (2./(1.+exp(sppt_wts(blk,:,:))))-1.
-         sppt_wts(blk,:,:) = sppt_wts(blk,:,:)+1.0
+      length=blksz(1)
+      allocate(w(length))
+      DO k=1,levs
+         ! levels with the same vertical factor have the same pattern
+         if (k > 1) then
+            if (vfact_sppt(k) == vfact_sppt(k-1)) then
+               sppt_wts(k,1:length) = sppt_wts(k-1,1:length)
+               cycle
+            endif
+         endif
+         w(:)=tmp_wts(1:length,1)*vfact_sppt(k)
+         if (sppt_logit) w(:) = (2./(1.+exp(w(:))))-1.
+         w(:) = w(:)+1.0
+         sppt_wts(k,1:length) = real(w(:),kind=RKIND)
       ENDDO
+      deallocate(w)
       iret = 0
    endif
 endif
