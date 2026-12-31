@@ -167,9 +167,10 @@ module mpas_stochastic_physics
 
       call mpas_pool_get_array(mesh,'zgrid',zgrid)
 
-      blk_sz(nblks) = nCells
-      if (nCells > maxblk) then
-        maxblk = nCells
+      ! patterns are needed on owned cells only
+      blk_sz(nblks) = nCellsSolve
+      if (nCellsSolve > maxblk) then
+        maxblk = nCellsSolve
       endif 
       call mpas_pool_get_subpool(block%structs,'tend_physics' ,tend_physics)
       call mpas_pool_get_subpool(block%structs,'diag_physics' ,diag_physics)
@@ -198,9 +199,9 @@ module mpas_stochastic_physics
       call mpas_pool_get_subpool(block%structs,'mesh' ,mesh)
       call mpas_pool_get_array(mesh,'lonCell',lonCell)
       call mpas_pool_get_array(mesh,'latCell',latCell)
-      call mpas_pool_get_dimension(mesh,'nCells',nCells)
-      xlon(nblks,1:nCells) = real(lonCell(1:nCells), kind=kind_phys)
-      xlat(nblks,1:nCells) = real(latCell(1:nCells), kind=kind_phys)
+      call mpas_pool_get_dimension(mesh,'nCellsSolve',nCellsSolve)
+      xlon(nblks,1:nCellsSolve) = real(lonCell(1:nCellsSolve), kind=kind_phys)
+      xlat(nblks,1:nCellsSolve) = real(latCell(1:nCellsSolve), kind=kind_phys)
       block => block%next
     enddo
 
@@ -341,7 +342,7 @@ module mpas_stochastic_physics
 !    call run_stochastic_physics(nVertLevels, ts_ct, blksz, st_pat, stoch_pat_gg, iret)
     if (iret == 0) then ! if pattern is advanced (updated)
       do k = 1, nVertLevels
-        stoch_pat_sppt(k,1:nCells) = real(st_pat(1,1:nCells,k), kind=RKIND)
+        stoch_pat_sppt(k,1:nCellsSolve) = real(st_pat(1,1:nCellsSolve,k), kind=RKIND)
       enddo
     else
       write(msg, '("Pattern advancement failed:  iret = ", I0, A, "Stopping.")') &
@@ -374,8 +375,7 @@ module mpas_stochastic_physics
     logical :: spp_updated
     integer :: k, v
 
-    ! the SPP physics read only owned cells
-    call run_stochastic_physics_spp(nVertLevels, ts_ct, (/nCellsSolve/), spp_wts, spp_updated)
+    call run_stochastic_physics_spp(nVertLevels, ts_ct, blksz, spp_wts, spp_updated)
     if (.not. spp_updated) return
 
     do v = 1, n_var_spp
@@ -481,7 +481,8 @@ module mpas_stochastic_physics
     real(kind=RKIND), dimension(nVertLevels,nCells) :: tendency
     real(kind=RKIND), dimension(nVertLevels,nCells) :: stoch_pattern
 
-    tendency = tendency*stoch_pattern
+    ! halo values of the perturbed tendencies are replaced by halo exchanges or not used
+    tendency(:,1:nCellsSolve) = tendency(:,1:nCellsSolve)*stoch_pattern(:,1:nCellsSolve)
 
   end subroutine apply_pattern
 
