@@ -5,7 +5,8 @@ module get_stochy_pattern_mpas_mod
  use spectral_transforms, only : latg, latg2, lonf, jcap, ls_dim, ls_max_node, len_trie_ls, len_trio_ls, &
                                  lat1s_a, rffti_stochy, rfftb_stochy
  use stochy_data_mod, only : gg_lats, gg_lons, rnlat, wlon
- use stochy_patterngenerator_mod, only: random_pattern, patterngenerator_advance
+ use stochy_patterngenerator_mod, only: random_pattern, ndimspec
+ use mersenne_twister, only: random_gauss
  use stochy_internal_state_mod, only: stochy_internal_state
  use mpi_wrapper, only : comm, npes, mype, mp_alltoall
  use mpi_f08
@@ -100,6 +101,92 @@ subroutine get_random_pattern_spp(rpattern,npatterns,&
  deallocate(workg)
 
 end subroutine get_random_pattern_spp
+
+!>@brief The subroutine 'getnoise' is getnoise of stochy_patterngenerator_mod, computing only the
+!! gaussian random numbers of the spectral coefficients used by this task
+ subroutine getnoise(rpattern,noise_e,noise_o)
+!\callgraph
+   real(kind_dbl_prec), intent(out) :: noise_e(len_trie_ls,2)
+   real(kind_dbl_prec), intent(out) :: noise_o(len_trio_ls,2)
+   ! generate white noise with unit variance in spectral space
+   type(random_pattern), intent(inout) :: rpattern
+   real(kind_dbl_prec) :: noise(2*ndimspec)
+   logical :: need(2*ndimspec)
+   integer nm,nn
+   ! the whole random sequence is drawn, but only the subset values are computed
+   need = .false.
+   do nn=1,len_trie_ls
+      nm = rpattern%idx_e(nn)
+      if (nm == 0) cycle
+      need(nm) = .true.; need(ndimspec+nm) = .true.
+   enddo
+   do nn=1,len_trio_ls
+      nm = rpattern%idx_o(nn)
+      if (nm == 0) cycle
+      need(nm) = .true.; need(ndimspec+nm) = .true.
+   enddo
+   call random_gauss(noise,need,rpattern%rstate)
+   noise(1) = 0.; noise(ndimspec+1) = 0.
+   noise = noise*sqrt(1./jcap)
+   noise_e = 0.; noise_o = 0.
+   ! subset
+   do nn=1,len_trie_ls
+      nm = rpattern%idx_e(nn)
+      if (nm == 0) cycle
+      noise_e(nn,1) = noise(nm)/sqrt(2.*rpattern%degree(nm)+1)
+      noise_e(nn,2) = noise(ndimspec+nm)/sqrt(2.*rpattern%degree(nm)+1)
+      if (rpattern%order(nm) .eq. 0) then
+        noise_e(nn,1) = sqrt(2.)*noise_e(nn,1)
+        noise_e(nn,2) = 0.
+      endif
+   enddo
+   do nn=1,len_trio_ls
+      nm = rpattern%idx_o(nn)
+      if (nm == 0) cycle
+      noise_o(nn,1) = noise(nm)/sqrt(2.*rpattern%degree(nm)+1)
+      noise_o(nn,2) = noise(ndimspec+nm)/sqrt(2.*rpattern%degree(nm)+1)
+      if (rpattern%order(nm) .eq. 0) then
+        noise_o(nn,1) = sqrt(2.)*noise_o(nn,1)
+        noise_o(nn,2) = 0.
+      endif
+   enddo
+ end subroutine getnoise
+
+!>@brief The subroutine 'patterngenerator_advance' is patterngenerator_advance of
+!! stochy_patterngenerator_mod, with the getnoise above
+ subroutine patterngenerator_advance(rpattern,k,skeb_first_call)
+!\callgraph
+
+    ! advance 1st-order autoregressive process with
+    ! specified autocorrelation (phi) and variance spectrum (spectrum)
+    real(kind_dbl_prec) :: noise_e(len_trie_ls,2)
+    real(kind_dbl_prec) :: noise_o(len_trio_ls,2)
+    type(random_pattern), intent(inout) :: rpattern
+    logical, intent(in) :: skeb_first_call
+    integer j,l,n,nn,nm,k,k2
+    call getnoise(rpattern,noise_e,noise_o)
+    if (k.GT.1.AND.skeb_first_call) then
+       k2=k-1
+    else
+       k2=k
+    endif
+    do nn=1,len_trie_ls
+       nm = rpattern%idx_e(nn)
+       if (nm == 0) cycle
+       rpattern%spec_e(nn,1,k) =  rpattern%phi*rpattern%spec_e(nn,1,k2) + &
+       rpattern%stdev*sqrt(1.-rpattern%phi**2)*rpattern%varspectrum(nm)*noise_e(nn,1)
+       rpattern%spec_e(nn,2,k) =  rpattern%phi*rpattern%spec_e(nn,2,k2) + &
+       rpattern%stdev*sqrt(1.-rpattern%phi**2)*rpattern%varspectrum(nm)*noise_e(nn,2)
+    enddo
+    do nn=1,len_trio_ls
+       nm = rpattern%idx_o(nn)
+       if (nm == 0) cycle
+       rpattern%spec_o(nn,1,k) =  rpattern%phi*rpattern%spec_o(nn,1,k2) + &
+       rpattern%stdev*sqrt(1.-rpattern%phi**2)*rpattern%varspectrum(nm)*noise_o(nn,1)
+       rpattern%spec_o(nn,2,k) =  rpattern%phi*rpattern%spec_o(nn,2,k2) + &
+       rpattern%stdev*sqrt(1.-rpattern%phi**2)*rpattern%varspectrum(nm)*noise_o(nn,2)
+    enddo
+ end subroutine patterngenerator_advance
 
 !>@brief The subroutine 'scalarspect_to_gaugrid' converts scalar spherical harmonics to a scalar on a gaussian grid
 !>@details This subroutine is for a 2-D (lat-lon) scalar field

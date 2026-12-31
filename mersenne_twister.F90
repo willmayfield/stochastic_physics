@@ -207,6 +207,7 @@
           module procedure random_gauss_i
           module procedure random_gauss_s
           module procedure random_gauss_t
+          module procedure random_gauss_m
         end interface
         interface random_index
           module procedure random_index_i
@@ -438,6 +439,65 @@
             r=v1**2+v2**2
             if(r.lt.1.) then
               fac=sqrt(-2._kind_dbl_prec*log(r)/r)
+              g1=v1*fac
+              g2=v2*fac
+            endif
+          end subroutine
+        end subroutine
+!  Subprogram random_gauss_m
+!> This subroutine generates the Gaussian random numbers of random_gauss_t,
+!! computing only the values marked in need.
+        subroutine random_gauss_m(harvest,need,stat)
+          implicit none
+          real(kind_dbl_prec),intent(out):: harvest(:)
+          logical,intent(in):: need(:)
+          type(random_stat),intent(inout):: stat
+          integer mx,my,mz,j
+          real(kind_dbl_prec) :: r2(2),r,g1,g2
+          mz=size(harvest)
+          if(mz.le.0) return
+          mx=0
+          if(stat%iset.eq.1) then
+            mx=1
+            harvest(1)=stat%gset
+            stat%iset=0
+          endif
+          my=(mz-mx)/2*2+mx
+          do
+            call random_number_t(harvest(mx+1:my),stat)
+            do j=mx,my-2,2
+              call rgauss(harvest(j+1),harvest(j+2),need(mx+1).or.need(mx+2),r,g1,g2)
+              if(r.lt.1.) then
+                harvest(mx+1)=g1
+                harvest(mx+2)=g2
+                mx=mx+2
+              endif
+            enddo
+            if(mx.eq.my) exit
+          enddo
+          if(my.lt.mz) then
+            do
+              call random_number_t(r2,stat)
+              call rgauss(r2(1),r2(2),.true.,r,g1,g2)
+              if(r.lt.1.) exit
+            enddo
+            harvest(mz)=g1
+            stat%gset=g2
+            stat%iset=1
+          endif
+        contains
+!> This subroutine is rgauss of random_gauss_t, skipping log and sqrt for unneeded pairs.
+          subroutine rgauss(r1,r2,need_pair,r,g1,g2)
+            real(kind_dbl_prec),intent(in):: r1,r2
+            logical,intent(in):: need_pair
+            real(kind_dbl_prec),intent(out):: r,g1,g2
+            real(kind_dbl_prec) :: v1,v2,fac
+            v1=2.*r1-1._kind_dbl_prec
+            v2=2.*r2-1._kind_dbl_prec
+            r=v1**2+v2**2
+            if(r.lt.1.) then
+              fac=0.
+              if(need_pair) fac=sqrt(-2._kind_dbl_prec*log(r)/r)
               g1=v1*fac
               g2=v2*fac
             endif
