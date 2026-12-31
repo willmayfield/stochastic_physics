@@ -206,7 +206,7 @@ real(kind=RKIND), intent(inout) :: sppt_wts(:,:)
 !real(kind=RKIND), intent(inout) :: sppt_wts_gg(:,:)  
 
 real(kind_dbl_prec),allocatable :: tmp_wts(:,:)
-real(kind=kind_phys),allocatable :: w(:)
+real(kind=kind_phys) :: w
 integer :: k,v
 integer j,ierr,i
 integer :: nblks, length
@@ -235,7 +235,6 @@ if (do_sppt) then
 !      call get_random_pattern_scalar(rpattern_sppt,nsppt,gis_stochy,tmp_wts,sppt_wts_gg)
       call get_random_pattern_scalar(rpattern_sppt,nsppt,gis_stochy,tmp_wts)
       length=blksz(1)
-      allocate(w(length))
       DO k=1,levs
          ! levels with the same vertical factor have the same pattern
          if (k > 1) then
@@ -244,12 +243,14 @@ if (do_sppt) then
                cycle
             endif
          endif
-         w(:)=tmp_wts(1:length,1)*vfact_sppt(k)
-         if (sppt_logit) w(:) = (2./(1.+exp(w(:))))-1.
-         w(:) = w(:)+1.0
-         sppt_wts(k,1:length) = real(w(:),kind=RKIND)
+!$omp parallel do private(i,w)
+         DO i=1,length
+            w=tmp_wts(i,1)*vfact_sppt(k)
+            if (sppt_logit) w = (2./(1.+exp(w)))-1.
+            w = w+1.0
+            sppt_wts(k,i) = real(w,kind=RKIND)
+         ENDDO
       ENDDO
-      deallocate(w)
       iret = 0
    endif
 endif
@@ -295,6 +296,7 @@ real(kind=RKIND),     intent(inout) :: spp_wts(:,:)
 real(kind=kind_phys) :: w
 integer :: k, i
 
+!$omp parallel do private(i,k,w)
 DO i=1,length
    DO k=1,levs
       if (spp_stddev_cutoff(v).gt.0.0) then

@@ -676,6 +676,7 @@ subroutine interp_to_cells(workg,gis_stochy,blksz,pattern_2d)
 
  do j=1,gis_stochy%ny
     pattern_2d(:,j) = 0
+!$omp parallel do private(i,rowmean)
     do i=1,blksz(j)
        select case (ipole(i,j))
        case (0)

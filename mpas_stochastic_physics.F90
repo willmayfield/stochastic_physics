@@ -472,10 +472,14 @@ module mpas_stochastic_physics
   subroutine apply_pattern(tendency, stoch_pattern)
     real(kind=RKIND), dimension(nVertLevels,nCells) :: tendency
     real(kind=RKIND), dimension(nVertLevels,nCells) :: stoch_pattern
+    integer :: i
 
     ! halo values of the perturbed tendencies are replaced by halo exchanges or not used
-    tendency(k_sppt_bot:k_sppt_top,1:nCellsSolve) = &
-      tendency(k_sppt_bot:k_sppt_top,1:nCellsSolve)*stoch_pattern(k_sppt_bot:k_sppt_top,1:nCellsSolve)
+!$OMP PARALLEL DO
+    do i = 1, nCellsSolve
+      tendency(k_sppt_bot:k_sppt_top,i) = tendency(k_sppt_bot:k_sppt_top,i)*stoch_pattern(k_sppt_bot:k_sppt_top,i)
+    end do
+!$OMP END PARALLEL DO
 
   end subroutine apply_pattern
 
