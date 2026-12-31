@@ -2,7 +2,7 @@
 !! that retrieve the SPPT and SPP random patterns on the MPAS cells
 module get_stochy_pattern_mpas_mod
  use kinddef
- use spectral_transforms, only : latg, lonf, stochy_la2ga, spec_to_four, rffti_stochy, rfftb_stochy
+ use spectral_transforms, only : latg, lonf, spec_to_four, rffti_stochy, rfftb_stochy
  use stochy_data_mod, only : gg_lats, gg_lons, rnlat, wlon
  use stochy_patterngenerator_mod, only: random_pattern, patterngenerator_advance
  use stochy_internal_state_mod, only: stochy_internal_state
@@ -13,6 +13,10 @@ module get_stochy_pattern_mpas_mod
  public  get_random_pattern_scalar, get_random_pattern_spp
 
  real(kind=kind_dbl_prec), allocatable, save :: fft_table(:)
+
+ ! bilinear interpolation from the gaussian grid to the target grid, as in stochy_la2ga
+ integer, allocatable, save :: ip1(:,:), ip2(:,:), jp1(:,:), jp2(:,:), ipole(:,:)
+ real(kind=kind_io8), allocatable, save :: wi1j1(:,:), wi2j1(:,:), wi1j2(:,:), wi2j2(:,:), wsumiv(:,:)
  contains
 
 !>@brief The subroutine 'get_random_pattern_scalar' converts spherical harmonics to the gaussian grid then interpolates to the target grid
@@ -32,7 +36,6 @@ subroutine get_random_pattern_scalar(rpattern,npatterns,&
  real(kind=kind_dbl_prec), allocatable, dimension(:,:) :: workg
  real (kind=kind_dbl_prec)   glolal(lonf,gis_stochy%lats_node_a)
  real(kind=kind_dbl_prec) :: pattern_2d(gis_stochy%nx,gis_stochy%ny)
- real(kind=kind_dbl_prec) :: pattern_1d(gis_stochy%nx)
 
  glolal = 0.
  do n=1,npatterns
@@ -53,15 +56,7 @@ subroutine get_random_pattern_scalar(rpattern,npatterns,&
    call mp_reduce_sum(workg,lonf,latg)
 
 ! interpolate to cube grid
-   do j=1,gis_stochy%ny
-      pattern_1d = 0
-      associate( tlats=>gis_stochy%parent_lats(1:gis_stochy%len(j),j),&
-                 tlons=>gis_stochy%parent_lons(1:gis_stochy%len(j),j))
-      call stochy_la2ga(workg,lonf,latg,gg_lons,gg_lats,wlon,rnlat,&
-                        pattern_1d(1:gis_stochy%len(j)),gis_stochy%len(j),tlats,tlons)
-      pattern_2d(:,j)=pattern_1d(:)
-      end associate
-   enddo
+   call interp_to_cells(workg,gis_stochy,pattern_2d)
    deallocate(workg)
 
 end subroutine get_random_pattern_scalar
@@ -83,7 +78,6 @@ subroutine get_random_pattern_spp(rpattern,npatterns,&
  real(kind=kind_dbl_prec), allocatable, dimension(:,:) :: workg
  real (kind=kind_dbl_prec)   glolal(lonf,gis_stochy%lats_node_a)
  real(kind=kind_dbl_prec) :: pattern_3d(gis_stochy%nx,gis_stochy%ny,npatterns)
- real(kind=kind_dbl_prec) :: pattern_1d(gis_stochy%nx)
 
  allocate(workg(lonf,latg))
  do n=1,npatterns
@@ -103,15 +97,7 @@ subroutine get_random_pattern_spp(rpattern,npatterns,&
    call mp_reduce_sum(workg,lonf,latg)
 
 ! interpolate to cube grid
-   do j=1,gis_stochy%ny
-      pattern_1d = 0
-      associate( tlats=>gis_stochy%parent_lats(1:gis_stochy%len(j),j),&
-                 tlons=>gis_stochy%parent_lons(1:gis_stochy%len(j),j))
-      call stochy_la2ga(workg,lonf,latg,gg_lons,gg_lats,wlon,rnlat,&
-                        pattern_1d(1:gis_stochy%len(j)),gis_stochy%len(j),tlats,tlons)
-      pattern_3d(:,j,n)=pattern_1d(:)
-      end associate
-   enddo
+   call interp_to_cells(workg,gis_stochy,pattern_3d(:,:,n))
  enddo
  deallocate(workg)
 
@@ -160,5 +146,180 @@ subroutine scalarspect_to_gaugrid(rpattern,gis_stochy,datag,n)
 
       return
       end subroutine scalarspect_to_gaugrid
+
+!>@brief The subroutine 'init_interp' finds the gaussian grid points and bilinear weights of the
+!! target grid points once, with the same arithmetic as stochy_la2ga
+subroutine init_interp(gis_stochy)
+
+ implicit none
+ type(stochy_internal_state), intent(in) :: gis_stochy
+
+ integer              :: i,j,ii,jx,jq,i1,i2,j1,j2
+ real (kind=kind_io8) :: alamd,denom,rnume,aphi,x,y,wsum
+
+ allocate(ip1(gis_stochy%nx,gis_stochy%ny), ip2(gis_stochy%nx,gis_stochy%ny))
+ allocate(jp1(gis_stochy%nx,gis_stochy%ny), jp2(gis_stochy%nx,gis_stochy%ny))
+ allocate(ipole(gis_stochy%nx,gis_stochy%ny))
+ allocate(wi1j1(gis_stochy%nx,gis_stochy%ny), wi2j1(gis_stochy%nx,gis_stochy%ny))
+ allocate(wi1j2(gis_stochy%nx,gis_stochy%ny), wi2j2(gis_stochy%nx,gis_stochy%ny))
+ allocate(wsumiv(gis_stochy%nx,gis_stochy%ny))
+
+ do j=1,gis_stochy%ny
+    do i=1,gis_stochy%len(j)
+       ! i-index and weight
+       alamd = gis_stochy%parent_lons(i,j)
+       if (alamd .lt. wlon)   alamd = alamd + 360.0
+       if (alamd .gt. 360.0+wlon) alamd = alamd - 360.0
+       i1 = lonf
+       do ii=1,lonf
+          if(alamd .ge. gg_lons(ii)) i1 = ii
+       enddo
+       if (i1 .lt. 1) i1 = lonf
+       i2 = i1 + 1
+       if (i2 .gt. lonf) i2 = 1
+       denom     = gg_lons(i2) - gg_lons(i1)
+       if(denom.lt.0.) denom = denom + 360.
+       rnume = alamd - gg_lons(i1)
+       if(rnume.lt.0.) rnume = rnume + 360.
+       x = rnume / denom
+
+       ! j-index and weight
+       aphi = gis_stochy%parent_lats(i,j)
+       if(rnlat.gt.0.) then
+          jq = 0
+          do jx=1,latg
+             if(aphi.le.gg_lats(jx)) jq = jx
+          enddo
+          if(jq.ge.1 .and. jq .lt. latg) then
+             j2=jq+1
+             j1=jq
+             y=(aphi-gg_lats(j1))/(gg_lats(j2)-gg_lats(j1))
+          elseif (jq .eq. 0) then
+             j2=1
+             j1=1
+             if(abs(90.-gg_lats(j1)).gt.0.001) then
+                y=(aphi-gg_lats(j1))/(90.-gg_lats(j1))
+             else
+                y=0.0
+             endif
+          else
+             j2=latg
+             j1=latg
+             if(abs(-90.-gg_lats(j1)).gt.0.001) then
+                y=(aphi-gg_lats(j1))/(-90.-gg_lats(j1))
+             else
+                y=0.0
+             endif
+          endif
+       else
+          jq = latg+1
+          do jx=latg,1,-1
+             if(aphi.le.gg_lats(jx)) jq = jx
+          enddo
+          if(jq.gt.1 .and. jq .le. latg) then
+             j2=jq
+             j1=jq-1
+             y=(aphi-gg_lats(j1))/(gg_lats(j2)-gg_lats(j1))
+          elseif (jq .eq. 1) then
+             j2=1
+             j1=1
+             if(abs(-90.-gg_lats(j1)).gt.0.001) then
+                y=(aphi-gg_lats(j1))/(-90.-gg_lats(j1))
+             else
+                y=0.0
+             endif
+          else
+             j2=latg
+             j1=latg
+             if(abs(90.-gg_lats(j1)).gt.0.001) then
+                y=(aphi-gg_lats(j1))/(90.-gg_lats(j1))
+             else
+                y=0.0
+             endif
+          endif
+       endif
+
+       ip1(i,j) = i1
+       ip2(i,j) = i2
+       jp1(i,j) = j1
+       jp2(i,j) = j2
+       wi1j1(i,j) = (1.-x) * (1.-y)
+       wi2j1(i,j) =     x  *( 1.-y)
+       wi1j2(i,j) = (1.-x) *      y
+       wi2j2(i,j) =     x  *      y
+       wsum = wi1j1(i,j) + wi2j1(i,j) + wi1j2(i,j) + wi2j2(i,j)
+       if(wsum.eq.0.0) then
+          write(6,*) ' la2ga: error'
+          stop
+       endif
+       wsumiv(i,j) = 1./wsum
+
+       ! beyond the outermost gaussian latitude, one pair of points is replaced by the mean of row j1
+       ipole(i,j) = 0
+       if (j1 .eq. j2) then
+          if ((rnlat .gt. 0.0 .and. j1 .eq. 1) .or. (rnlat .le. 0.0 .and. j1 .eq. latg)) then
+             ipole(i,j) = 1
+          else
+             ipole(i,j) = 2
+          endif
+       endif
+    enddo
+ enddo
+
+end subroutine init_interp
+
+!>@brief The subroutine 'interp_to_cells' interpolates a global gaussian grid field to the target grid
+!! with the weights from init_interp
+subroutine interp_to_cells(workg,gis_stochy,pattern_2d)
+
+ implicit none
+ real(kind=kind_io8),         intent(in)  :: workg(lonf,latg)
+ type(stochy_internal_state), intent(in)  :: gis_stochy
+ real(kind=kind_dbl_prec),    intent(out) :: pattern_2d(gis_stochy%nx,gis_stochy%ny)
+
+ integer              :: i,j
+ real (kind=kind_io8) :: rowmean
+
+ if (.not. allocated(wsumiv)) call init_interp(gis_stochy)
+
+ do j=1,gis_stochy%ny
+    pattern_2d(:,j) = 0
+    do i=1,gis_stochy%len(j)
+       select case (ipole(i,j))
+       case (0)
+          pattern_2d(i,j) = (wi1j1(i,j)*workg(ip1(i,j),jp1(i,j)) + wi2j1(i,j)*workg(ip2(i,j),jp1(i,j)) + &
+                             wi1j2(i,j)*workg(ip1(i,j),jp2(i,j)) + wi2j2(i,j)*workg(ip2(i,j),jp2(i,j)))  &
+                          *wsumiv(i,j)
+       case (1)
+          rowmean = row_mean(workg(:,jp1(i,j)))
+          pattern_2d(i,j) = (wi1j1(i,j)*rowmean             + wi2j1(i,j)*rowmean             + &
+                             wi1j2(i,j)*workg(ip1(i,j),jp2(i,j)) + wi2j2(i,j)*workg(ip2(i,j),jp2(i,j)))  &
+                          *wsumiv(i,j)
+       case (2)
+          rowmean = row_mean(workg(:,jp1(i,j)))
+          pattern_2d(i,j) = (wi1j1(i,j)*workg(ip1(i,j),jp1(i,j)) + wi2j1(i,j)*workg(ip2(i,j),jp1(i,j)) + &
+                             wi1j2(i,j)*rowmean             + wi2j2(i,j)*rowmean)             &
+                          *wsumiv(i,j)
+       end select
+    enddo
+ enddo
+
+end subroutine interp_to_cells
+
+!>@brief The function 'row_mean' is the mean of one gaussian grid row, as in stochy_la2ga
+function row_mean(row)
+
+ implicit none
+ real(kind=kind_io8), intent(in) :: row(lonf)
+ real(kind=kind_io8)             :: row_mean
+ integer                         :: i
+
+ row_mean = 0.
+ do i=1,lonf
+    row_mean = row_mean + row(i)
+ enddo
+ row_mean = row_mean / lonf
+
+end function row_mean
 
 end module get_stochy_pattern_mpas_mod
