@@ -1,5 +1,5 @@
 module mpas_stochastic_physics
-  use kinddef, only: kind_phys, RKIND
+  use kinddef, only: kind_phys, kind_dbl_prec, RKIND
   use mpi_f08
   use mpas_pool_routines
   use mpas_log, only : mpas_log_write, mpas_log_info
@@ -23,7 +23,7 @@ module mpas_stochastic_physics
   real(kind=kind_phys), dimension(:,:,:), allocatable, save :: skebu_wts
   real(kind=kind_phys), dimension(:,:,:), allocatable, save :: skebv_wts
 !  real(kind=kind_phys), dimension(:,:,:), allocatable, save :: sfc_wts
-  real(kind=kind_phys), dimension(:,:,:,:), allocatable, save :: spp_wts
+  real(kind=kind_dbl_prec), dimension(:,:,:), allocatable, save :: spp_pattern
 
   logical, save :: is_initialized = .false.
   integer, save :: lsoil = -999
@@ -227,7 +227,7 @@ module mpas_stochastic_physics
 
     if (do_spp_config) then
       if (n_var_spp > 0) then
-        allocate(spp_wts(1, maxblk, nVertLevels, n_var_spp))
+        allocate(spp_pattern(maxblk, 1, n_var_spp))
         do i = 1, n_var_spp
           call mpas_log_write('    SPP pattern $i: ' // trim(spp_var_list(i)) // &
                               ', prt = $r, cutoff = $r, tau = $r, lscale = $r', intArgs=(/i/), &
@@ -366,23 +366,21 @@ module mpas_stochastic_physics
    !-----------------------------------------------------------------------
   subroutine stochastic_physics_spp_adv (ts_ct)
 
-    use stochastic_physics_m,  only: run_stochastic_physics_spp
+    use stochastic_physics_m,  only: run_stochastic_physics_spp, spp_pattern_levels
     implicit none
 
     integer, intent(in) :: ts_ct
 
     real(kind=RKIND), dimension(:,:), pointer:: stoch_pat_spp
     logical :: spp_updated
-    integer :: k, v
+    integer :: v
 
-    call run_stochastic_physics_spp(nVertLevels, ts_ct, blksz, spp_wts, spp_updated)
+    call run_stochastic_physics_spp(ts_ct, blksz, spp_pattern, spp_updated)
     if (.not. spp_updated) return
 
     do v = 1, n_var_spp
       call mpas_pool_get_array(diag_physics, 'stoch_pattern_spp_' // trim(spp_var_list(v)), stoch_pat_spp)
-      do k = 1, nVertLevels
-        stoch_pat_spp(k,1:nCellsSolve) = real(spp_wts(1,1:nCellsSolve,k,v), kind=RKIND)
-      enddo
+      call spp_pattern_levels(v, nVertLevels, nCellsSolve, spp_pattern(:,1,v), stoch_pat_spp)
     enddo
 
   end subroutine stochastic_physics_spp_adv

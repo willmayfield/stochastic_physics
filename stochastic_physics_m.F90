@@ -5,7 +5,7 @@
 !! the stochastic physics random pattern generators
 module stochastic_physics_m
 use mpi_f08
-use kinddef, only : kind_phys, kind_dbl_prec
+use kinddef, only : kind_phys, kind_dbl_prec, RKIND
 use mpas_pool_routines
 
 implicit none
@@ -15,6 +15,7 @@ private
 public :: init_stochastic_physics
 public :: run_stochastic_physics
 public :: run_stochastic_physics_spp
+public :: spp_pattern_levels
 
 contains
 
@@ -249,45 +250,56 @@ deallocate(tmp_wts)
 end subroutine run_stochastic_physics
 
 !>@brief The subroutine 'run_stochastic_physics_spp' advances the SPP patterns
-!! every nsspp time steps and returns them tapered, clipped, and scaled
-subroutine run_stochastic_physics_spp(levs, kdt, blksz, spp_wts, spp_updated)
+!! every nsspp time steps and returns them on the target grid
+subroutine run_stochastic_physics_spp(kdt, blksz, spp_pattern, spp_updated)
 
-use stochy_data_mod, only : rpattern_spp,nspp,gis_stochy,vfact_spp
+use stochy_data_mod, only : rpattern_spp,nspp,gis_stochy
 use get_stochy_pattern_mpas_mod, only : get_random_pattern_spp
-use stochy_namelist_def, only : do_spp,nsspp,n_var_spp,spp_stddev_cutoff,spp_prt_list
+use stochy_namelist_def, only : do_spp,nsspp
 implicit none
 
-integer,              intent(in)    :: levs, kdt
+integer,              intent(in)    :: kdt
 integer,              intent(in)    :: blksz(:)
-real(kind=kind_phys), intent(inout) :: spp_wts(:,:,:,:)
+real(kind_dbl_prec),  intent(inout) :: spp_pattern(:,:,:)
 logical,              intent(out)   :: spp_updated
-
-real(kind_dbl_prec),allocatable :: tmp_spp_wts(:,:,:)
-integer :: k, v, blk, length
 
 spp_updated = .false.
 if (.NOT. do_spp) return
 if (mod(kdt,nsspp) /= 1 .and. nsspp /= 1) return
 
-allocate(tmp_spp_wts(gis_stochy%nx,gis_stochy%ny,n_var_spp))
-call get_random_pattern_spp(rpattern_spp,nspp,gis_stochy,blksz,tmp_spp_wts)
-DO v=1,n_var_spp
-   DO blk=1,size(blksz)
-      length=blksz(blk)
-      DO k=1,levs
-         if (spp_stddev_cutoff(v).gt.0.0) then
-            spp_wts(blk,1:length,k,v)=MAX(MIN(tmp_spp_wts(1:length,blk,v)*vfact_spp(k),spp_stddev_cutoff(v)), &
-                                          -1.0*spp_stddev_cutoff(v))*spp_prt_list(v)
-         else
-            spp_wts(blk,1:length,k,v)=tmp_spp_wts(1:length,blk,v)*vfact_spp(k)*spp_prt_list(v)
-         endif
-      ENDDO
-   ENDDO
-ENDDO
-deallocate(tmp_spp_wts)
+call get_random_pattern_spp(rpattern_spp,nspp,gis_stochy,blksz,spp_pattern)
 spp_updated = .true.
 
 end subroutine run_stochastic_physics_spp
+
+!>@brief The subroutine 'spp_pattern_levels' tapers, clips, and scales the SPP
+!! pattern of variable v and stores it on the model levels
+subroutine spp_pattern_levels(v, levs, length, spp_pattern, spp_wts)
+
+use stochy_data_mod, only : vfact_spp
+use stochy_namelist_def, only : spp_stddev_cutoff,spp_prt_list
+implicit none
+
+integer,              intent(in)    :: v, levs, length
+real(kind_dbl_prec),  intent(in)    :: spp_pattern(:)
+real(kind=RKIND),     intent(inout) :: spp_wts(:,:)
+
+real(kind=kind_phys) :: w
+integer :: k, i
+
+DO i=1,length
+   DO k=1,levs
+      if (spp_stddev_cutoff(v).gt.0.0) then
+         w=MAX(MIN(spp_pattern(i)*vfact_spp(k),spp_stddev_cutoff(v)), &
+               -1.0*spp_stddev_cutoff(v))*spp_prt_list(v)
+      else
+         w=spp_pattern(i)*vfact_spp(k)*spp_prt_list(v)
+      endif
+      spp_wts(k,i)=real(w,kind=RKIND)
+   ENDDO
+ENDDO
+
+end subroutine spp_pattern_levels
 
 subroutine find_ktop(zk, nvlsp1, hgt_top1, hgt_top2, k_top)
   real(kind=kind_phys), intent(in) :: zk(nvlsp1)
