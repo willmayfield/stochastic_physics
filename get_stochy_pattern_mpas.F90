@@ -2,11 +2,12 @@
 !! that retrieve the SPPT and SPP random patterns on the MPAS cells
 module get_stochy_pattern_mpas_mod
  use kinddef
- use spectral_transforms, only : latg, lonf, spec_to_four, rffti_stochy, rfftb_stochy
+ use spectral_transforms, only : latg, latg2, lonf, jcap, ls_dim, ls_max_node, len_trie_ls, len_trio_ls, &
+                                 lat1s_a, rffti_stochy, rfftb_stochy
  use stochy_data_mod, only : gg_lats, gg_lons, rnlat, wlon
  use stochy_patterngenerator_mod, only: random_pattern, patterngenerator_advance
  use stochy_internal_state_mod, only: stochy_internal_state
- use mpi_wrapper, only : comm, npes
+ use mpi_wrapper, only : comm, npes, mype, mp_alltoall
  use mpi_f08
  implicit none
  private
@@ -36,17 +37,19 @@ subroutine get_random_pattern_scalar(rpattern,npatterns,&
  integer,intent(in)::   npatterns
 
  integer n
- real(kind=kind_dbl_prec), dimension(lonf,gis_stochy%lats_node_a,1):: wrk2d
+ real(kind=kind_dbl_prec), dimension(lonf,gis_stochy%lats_node_a,npatterns):: wrk2d
 
  real(kind=kind_dbl_prec), allocatable, dimension(:,:) :: workg
  real (kind=kind_dbl_prec)   glolal(lonf,gis_stochy%lats_node_a)
  real(kind=kind_dbl_prec) :: pattern_2d(gis_stochy%nx,gis_stochy%ny)
 
- glolal = 0.
  do n=1,npatterns
     call patterngenerator_advance(rpattern(n),1,.false.)
-    call scalarspect_to_gaugrid(rpattern(n),gis_stochy, wrk2d,1)
-    glolal = glolal + wrk2d(:,:,1)
+ enddo
+ call scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,wrk2d)
+ glolal = 0.
+ do n=1,npatterns
+    glolal = glolal + wrk2d(:,:,n)
  enddo
 
  allocate(workg(lonf,latg))
@@ -80,9 +83,8 @@ subroutine get_random_pattern_spp(rpattern,npatterns,&
  allocate(workg(lonf,latg,npatterns))
  do n=1,npatterns
     call patterngenerator_advance(rpattern(n),1,.false.)
-    call scalarspect_to_gaugrid(rpattern(n),gis_stochy,   &
-         glolal(:,:,n),1)
  enddo
+ call scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,glolal)
 
  ! one exchange for all patterns
  call exchange_rows(glolal,gis_stochy,npatterns,workg)
@@ -97,47 +99,249 @@ end subroutine get_random_pattern_spp
 
 !>@brief The subroutine 'scalarspect_to_gaugrid' converts scalar spherical harmonics to a scalar on a gaussian grid
 !>@details This subroutine is for a 2-D (lat-lon) scalar field
-subroutine scalarspect_to_gaugrid(rpattern,gis_stochy,datag,n)
+subroutine scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,datag)
 !\callgraph
 
       implicit none
-      type(random_pattern),        intent(in)  :: rpattern
+      type(random_pattern),        intent(in)  :: rpattern(npatterns)
       type(stochy_internal_state), intent(in)  :: gis_stochy
-      integer                 ,    intent(in)  :: n
-      real(kind=kind_dbl_prec),    intent(out) :: datag(lonf,gis_stochy%lats_node_a)
+      integer                 ,    intent(in)  :: npatterns
+      real(kind=kind_dbl_prec),    intent(out) :: datag(lonf,gis_stochy%lats_node_a,npatterns)
 ! local vars
-      real(kind=kind_dbl_prec) for_gr_a_1(gis_stochy%lon_dim_a,1,gis_stochy%lats_dim_a)
-      real(kind=kind_dbl_prec) for_gr_a_2(lonf,1,gis_stochy%lats_dim_a)
-      integer              i,k
-      integer              lan,lat
-      call spec_to_four(rpattern%spec_e(:,:,n), rpattern%spec_o(:,:,n), &
+      real(kind=kind_dbl_prec) flnev(len_trie_ls,2,npatterns)
+      real(kind=kind_dbl_prec) flnod(len_trio_ls,2,npatterns)
+      real(kind=kind_dbl_prec) for_gr_a_1(gis_stochy%lon_dim_a,npatterns,gis_stochy%lats_dim_a)
+      real(kind=kind_dbl_prec) for_gr_a_2(lonf,npatterns,gis_stochy%lats_dim_a)
+      integer              i,n
+      integer              lan
+      do n=1,npatterns
+         flnev(:,:,n) = rpattern(n)%spec_e(:,:,1)
+         flnod(:,:,n) = rpattern(n)%spec_o(:,:,1)
+      enddo
+      call spec_to_four_mpas(flnev, flnod, &
                   gis_stochy%plnev_a,gis_stochy%plnod_a,&
                   gis_stochy%ls_node, &
                   gis_stochy%lats_dim_a,for_gr_a_1,&
                   gis_stochy%ls_nodes,gis_stochy%max_ls_nodes,&
                   gis_stochy%lats_nodes_a,gis_stochy%global_lats_a,&
-                  gis_stochy%lats_node_a,gis_stochy%ipt_lats_node_a,1)
+                  gis_stochy%lats_node_a,gis_stochy%ipt_lats_node_a,npatterns)
       ! FFT table computed once instead of in every four_to_grid call
       if (.not. allocated(fft_table)) then
          allocate(fft_table(44002))
          call rffti_stochy(lonf,fft_table)
       endif
       do lan=1,gis_stochy%lats_node_a
-         for_gr_a_2(1,1,lan) = for_gr_a_1(1,1,lan)
-         for_gr_a_2(2:lonf,1,lan) = for_gr_a_1(3:lonf+1,1,lan)
-         call rfftb_stochy(lonf,for_gr_a_2(:,1,lan),fft_table)
+         do n=1,npatterns
+            for_gr_a_2(1,n,lan) = for_gr_a_1(1,n,lan)
+            for_gr_a_2(2:lonf,n,lan) = for_gr_a_1(3:lonf+1,n,lan)
+            call rfftb_stochy(lonf,for_gr_a_2(:,n,lan),fft_table)
+         enddo
       enddo
 
-      datag = 0.
-      do lan=1,gis_stochy%lats_node_a
-        lat      = gis_stochy%global_lats_a(gis_stochy%ipt_lats_node_a-1+lan)
+      do n=1,npatterns
+        do lan=1,gis_stochy%lats_node_a
           do i=1,lonf
-            datag(i,lan) = for_gr_a_2(i,1,lan)
+            datag(i,lan,n) = for_gr_a_2(i,n,lan)
+          enddo
         enddo
       enddo
 
       return
       end subroutine scalarspect_to_gaugrid
+
+!>@brief The subroutine 'spec_to_four_mpas' is spec_to_four with one dgemm per pattern, as in
+!! spec_to_four with nvars=1, and one alltoall for all patterns
+      subroutine spec_to_four_mpas(flnev,flnod,plnev,plnod, &
+                               ls_node,                &
+                               workdim,four_gr,        &
+                               ls_nodes,max_ls_nodes,  &
+                               lats_nodes,global_lats, &
+                               lats_node,ipt_lats_node, &
+                               nvars )
+!
+
+      implicit none
+!
+#ifdef CESMCOUPLED
+      external dgemm
+#else
+      external esmf_dgemm
+#endif
+!     
+      integer, intent(in)     :: nvars
+      real(kind=kind_dbl_prec) flnev(len_trie_ls,2,nvars)
+      real(kind=kind_dbl_prec) flnod(len_trio_ls,2,nvars)
+!
+      real(kind=kind_dbl_prec) plnev(len_trie_ls,latg2)
+      real(kind=kind_dbl_prec) plnod(len_trio_ls,latg2)
+!
+      integer              ls_node(ls_dim,3)
+!
+!    local scalars
+!    -------------
+!
+      integer              j, l, lat, lat1, n, kn, n2,indev,indod
+!
+!    local arrays
+!    ------------
+!
+      real(kind=kind_dbl_prec), dimension(2,latg2,nvars) ::  apev, apod
+!
+      integer              workdim, lats_node, ipt_lats_node
+!
+      real(kind=kind_dbl_prec) four_gr(lonf+2,nvars,workdim)
+!
+      integer              ls_nodes(ls_dim,npes)
+      integer, dimension(npes) :: max_ls_nodes, lats_nodes
+      integer, dimension(latg)  :: global_lats
+      real(kind=4),target,dimension(2,nvars,ls_dim*workdim,npes)::  workr,works
+      real(kind=4),pointer:: work1dr(:),work1ds(:)
+      integer, dimension(npes) :: kpts, kptr, sendcounts, recvcounts,  sdispls
+!
+      integer              ilat,ipt_ls, lmax,lval,jj,nv
+      integer              node,arrsz,nvar
+      integer              ilat_list(npes)
+!
+!    statement functions
+!    -------------------
+!
+      integer              indlsev, jbasev, indlsod, jbasod
+!
+      include 'function_indlsev'
+      include 'function_indlsod'
+!
+      real(kind=kind_dbl_prec), parameter ::  cons0=0.0d0, cons1=1.0d0
+!
+      n2=2*nvars
+      arrsz=n2*ls_dim*workdim*npes
+      kpts   = 0
+!
+      do j = 1, ls_max_node
+!
+        l = ls_node(j,1)
+        jbasev = ls_node(j,2)
+        jbasod = ls_node(j,3)
+
+        indev  = indlsev(l,l)
+        indod  = indlsod(l+1,l)
+!
+        lat1 = lat1s_a(l)
+
+        ! even and odd sums for each pattern, with the same dgemm as spec_to_four with nvars=1
+        do nvar=1,nvars
+#ifdef CESMCOUPLED
+          call dgemm('t', 'n', 2, latg2-lat1+1, (jcap+3-l)/2, &
+#else
+          call esmf_dgemm('t', 'n', 2, latg2-lat1+1, (jcap+3-l)/2, &
+#endif
+                          cons1, flnev(indev,1,nvar), len_trie_ls, plnev(indev,lat1), &
+                          len_trie_ls, cons0,  apev(1,lat1,nvar), 2 )
+#ifdef CESMCOUPLED
+          call dgemm('t', 'n', 2, latg2-lat1+1, (jcap+2-l)/2,  &
+#else
+          call esmf_dgemm('t', 'n', 2, latg2-lat1+1, (jcap+2-l)/2,  &
+#endif
+                          cons1, flnod(indod,1,nvar), len_trio_ls, plnod(indod,lat1), &
+                          len_trio_ls, cons0, apod(1,lat1,nvar), 2 )
+        enddo
+!
+!       compute the fourier coefficients for each level
+!       -----------------------------------------------
+!
+        ilat_list(1) = 0
+        do node = 1, npes - 1
+          ilat_list(node+1) = ilat_list(node) + lats_nodes(node)
+        end do
+!$omp parallel do private(node,jj,ilat,lat,ipt_ls,nvar,kn)
+        do node=1,npes
+          do jj=1,lats_nodes(node)
+            ilat  = ilat_list(node) + jj
+            lat    = global_lats(ilat)
+            ipt_ls = min(lat,latg-lat+1)
+            if ( ipt_ls >= lat1s_a(ls_nodes(j,mype+1)) ) then
+              kpts(node) = kpts(node) + 1
+              kn = kpts(node)
+!
+              if ( lat <= latg2 ) then
+!                                                northern hemisphere
+                do nvar=1,nvars
+                  works(1,nvar,kn,node) = apev(1,ipt_ls,nvar) + apod(1,ipt_ls,nvar)
+                  works(2,nvar,kn,node) = apev(2,ipt_ls,nvar) + apod(2,ipt_ls,nvar)
+                enddo
+              else
+!                                                southern hemisphere
+                do nvar=1,nvars
+                  works(1,nvar,kn,node) = apev(1,ipt_ls,nvar) - apod(1,ipt_ls,nvar)
+                  works(2,nvar,kn,node) = apev(2,ipt_ls,nvar) - apod(2,ipt_ls,nvar)
+                enddo
+              endif
+            endif
+          enddo
+        enddo
+!
+      enddo
+!
+      kptr = 0
+      do node=1,npes
+         do l=1,max_ls_nodes(node)
+            lval = ls_nodes(l,node)+1
+            do j=1,lats_node
+               lat = global_lats(ipt_lats_node-1+j)
+               if ( min(lat,latg-lat+1) >= lat1s_a(lval-1) ) then
+                  kptr(node) = kptr(node) + 1
+               endif
+            enddo
+         enddo
+      enddo
+!
+!$omp parallel do private(node)
+      do node=1,npes
+         sendcounts(node) = kpts(node) * n2
+         recvcounts(node) = kptr(node) * n2
+         sdispls(node)    = (node-1)   * n2 * ls_dim * workdim
+      end do
+      work1dr(1:arrsz)=>workr
+      work1ds(1:arrsz)=>works
+      call mp_alltoall(work1ds, sendcounts, sdispls, &
+                        work1dr,recvcounts,sdispls)
+      nullify(work1dr)
+      nullify(work1ds)
+!$omp parallel do private(j,lat,lmax,nvar,lval,nv,n2)
+      do j=1,lats_node
+         lmax = min(jcap,lonf/2)
+         n2   = lmax + lmax + 3
+         if ( n2 <= lonf+2 ) then
+            do nv=1,nvars
+               do lval = n2, lonf+2
+                  four_gr(lval,nv,j) = cons0
+               enddo
+            enddo
+         endif
+      enddo
+!
+      kptr = 0
+!!
+!$omp parallel do private(node,l,lval,j,lat,nvar,kn,n2)
+      do node=1,npes
+        do l=1,max_ls_nodes(node)
+          lval = ls_nodes(l,node)+1
+          n2   = lval + lval
+          do j=1,lats_node
+            lat = global_lats(ipt_lats_node-1+j)
+            if ( min(lat,latg-lat+1) >= lat1s_a(lval-1) ) then
+              kptr(node) = kptr(node) + 1
+              kn = kptr(node)
+              do nv=1,nvars
+                four_gr(n2-1,nv,j) = workr(1,nv,kn,node)
+                four_gr(n2,  nv,j) = workr(2,nv,kn,node)
+              enddo
+            endif
+          enddo
+        enddo
+      enddo
+!
+      return
+      end subroutine spec_to_four_mpas
 
 !>@brief The subroutine 'init_interp' finds the gaussian grid points and bilinear weights of the
 !! target grid points once, with the same arithmetic as stochy_la2ga
