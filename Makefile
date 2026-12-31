@@ -33,6 +33,7 @@ OBJS = \
 	stochy_nml_rec.o \
 	stochy_data_mod.o \
 	get_stochy_pattern.o \
+	get_stochy_pattern_mpas.o \
 	stochastic_physics_m.o \
 	mpas_stochastic_physics.o	
 
@@ -55,8 +56,10 @@ stochy_data_mod.o: kinddef.o stochy_nml_rec.o spectral_transforms.o stochy_namel
 get_stochy_pattern.o: kinddef.o spectral_transforms.o stochy_namelist_def.o \
 	stochy_data_mod.o stochy_patterngenerator.o stochy_internal_state_mod.o \
 	mpi_wrapper.o mersenne_twister.o
+get_stochy_pattern_mpas.o: kinddef.o spectral_transforms.o stochy_data_mod.o \
+	stochy_patterngenerator.o stochy_internal_state_mod.o mpi_wrapper.o
 stochastic_physics_m.o: kinddef.o stochy_data_mod.o stochy_namelist_def.o \
-	spectral_transforms.o mpi_wrapper.o get_stochy_pattern.o
+	spectral_transforms.o mpi_wrapper.o get_stochy_pattern_mpas.o
 mpas_stochastic_physics.o: kinddef.o stochastic_physics_m.o
 
 clean:

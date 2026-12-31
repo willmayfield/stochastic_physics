@@ -192,8 +192,7 @@ subroutine run_stochastic_physics(levs, kdt, blksz, sppt_wts, iret)
 !\callgraph
 !use stochy_internal_state_mod
 use stochy_data_mod, only : nshum,rpattern_sppt,nsppt, gis_stochy,vfact_sppt 
-use get_stochy_pattern_mod,only : get_random_pattern_scalar,get_random_pattern_vector, & 
-                                  get_random_pattern_sfc,get_random_pattern_spp
+use get_stochy_pattern_mpas_mod,only : get_random_pattern_scalar
 use stochy_namelist_def, only : do_sppt,nssppt,sppt_logit 
 use mpi_wrapper, only: is_rootpe
 implicit none
@@ -254,7 +253,7 @@ end subroutine run_stochastic_physics
 subroutine run_stochastic_physics_spp(levs, kdt, blksz, spp_wts, spp_updated)
 
 use stochy_data_mod, only : rpattern_spp,nspp,gis_stochy,vfact_spp
-use get_stochy_pattern_mod, only : get_random_pattern_spp
+use get_stochy_pattern_mpas_mod, only : get_random_pattern_spp
 use stochy_namelist_def, only : do_spp,nsspp,n_var_spp,spp_stddev_cutoff,spp_prt_list
 implicit none
 
