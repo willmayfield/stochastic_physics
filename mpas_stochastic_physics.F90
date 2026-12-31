@@ -55,6 +55,7 @@ module mpas_stochastic_physics
   character(len=tend_name_len), allocatable, target, dimension(:) :: &
     tends_to_perturb_sppt_phys, tends_to_perturb_sppt_prog
   logical :: sppt_setup_complete = .false.
+  logical :: sppt_apply_logged(2) = .false.
 
   integer, save :: nblks
 
@@ -319,7 +320,7 @@ module mpas_stochastic_physics
 !
 !    if (do_sppt .eqv. .false.) return
 
-    call mpas_log_write('--- enter stochastic_physics_pattern_adv( )')
+    if (ts_ct == 1) call mpas_log_write('--- enter stochastic_physics_pattern_adv( )')
 
     kdt = int(dt)
     nblks = 0
@@ -408,7 +409,7 @@ module mpas_stochastic_physics
     character(len=tend_name_len), dimension(:), pointer :: tends_to_perturb
     character(len=:), allocatable :: tends_to_perturb_str
     type(block_type), pointer:: block
-    integer :: i, nblks, pid
+    integer :: i, nblks, pid, icat
     character(len=tend_name_len) :: tend_name
     character(len=:), allocatable :: stoch_scheme_name, tend_category_long
 
@@ -447,17 +448,23 @@ module mpas_stochastic_physics
       if (trim(tend_category) == 'phys') then
         tend_category_long = "physics"
         tends_to_perturb => tends_to_perturb_sppt_phys
+        icat = 1
       else if (trim(tend_category) == 'prog') then
         tend_category_long = "prognostic"
         tends_to_perturb => tends_to_perturb_sppt_prog
+        icat = 2
       else
          stop "Invalid tend_category: tend_category = " // trim(tend_category)
       end if
 
-      call char_array_to_str(tends_to_perturb, tends_to_perturb_str, separator=', ')
-      call mpas_log_write( &
-           'Applying ' // trim(stoch_scheme_name) // ' perturbations to the following ' // &
-           trim(tend_category_long) // ' tendencies:  ' // tends_to_perturb_str)
+      ! log the tendencies only on the first call of each category
+      if (.not. sppt_apply_logged(icat)) then
+        call char_array_to_str(tends_to_perturb, tends_to_perturb_str, separator=', ')
+        call mpas_log_write( &
+             'Applying ' // trim(stoch_scheme_name) // ' perturbations to the following ' // &
+             trim(tend_category_long) // ' tendencies:  ' // tends_to_perturb_str)
+        sppt_apply_logged(icat) = .true.
+      endif
       do i = 1, size(tends_to_perturb)
         tend_name = tends_to_perturb(i)
         call mpas_pool_get_array(tend_physics, trim(tend_name), tend_array)
