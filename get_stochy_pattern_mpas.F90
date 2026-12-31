@@ -13,7 +13,7 @@ module get_stochy_pattern_mpas_mod
  implicit none
  private
 
- public  get_random_pattern_scalar, get_random_pattern_spp
+ public  get_random_patterns
 
  real(kind=kind_dbl_prec), allocatable, save :: fft_table(:)
 
@@ -30,77 +30,66 @@ module get_stochy_pattern_mpas_mod
  integer, save :: ipt_lo, ipt_hi
  contains
 
-!>@brief The subroutine 'get_random_pattern_scalar' converts spherical harmonics to the gaussian grid then interpolates to the target grid
-!>@details This subroutine is for a 2-D (lat-lon) scalar field
-subroutine get_random_pattern_scalar(rpattern,npatterns,&
-           gis_stochy,pattern_2d)
+!>@brief The subroutine 'get_random_patterns' advances the SPPT and SPP patterns that are due, converts
+!! them to the gaussian grid together, and interpolates them to the target grid
+!>@details The SPPT patterns are summed into one 2-D (lat-lon) scalar field
+subroutine get_random_patterns(adv_sppt,adv_spp,gis_stochy,blksz,pattern_sppt,pattern_spp)
 
-! generate a random pattern for stochastic physics
+! generate random patterns for stochastic physics
+ use stochy_data_mod, only : rpattern_sppt, nsppt, rpattern_spp, nspp
  implicit none
- type(random_pattern), intent(inout)  :: rpattern(npatterns)
+ logical,intent(in)::   adv_sppt, adv_spp
  type(stochy_internal_state)          :: gis_stochy
- integer,intent(in)::   npatterns
-
- integer n
- real(kind=kind_dbl_prec), dimension(lonf,gis_stochy%lats_node_a,npatterns):: wrk2d
-
- real(kind=kind_dbl_prec), allocatable, dimension(:,:) :: workg
- real (kind=kind_dbl_prec)   glolal(lonf,gis_stochy%lats_node_a)
- real(kind=kind_dbl_prec) :: pattern_2d(gis_stochy%nx,gis_stochy%ny)
-
- do n=1,npatterns
-    call patterngenerator_advance(rpattern(n),1,.false.)
- enddo
- call scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,wrk2d)
- glolal = 0.
- do n=1,npatterns
-    glolal = glolal + wrk2d(:,:,n)
- enddo
-
- allocate(workg(lonf,latg))
- call exchange_rows(glolal,gis_stochy,1,workg)
-
-! interpolate to cube grid
-   call interp_to_cells(workg,gis_stochy,gis_stochy%len,pattern_2d)
-   deallocate(workg)
-
-end subroutine get_random_pattern_scalar
-
-!>@brief The subroutine 'get_random_pattern_spp' converts spherical harmonics
-!to the gaussian grid then interpolates to the target grid
-!>@details This subroutine is for a 2-D (lat-lon) scalar field
-subroutine get_random_pattern_spp(rpattern,npatterns,&
-           gis_stochy,blksz,pattern_3d)
-
-! generate a random pattern for stochastic physics
- implicit none
- type(random_pattern), intent(inout)  :: rpattern(npatterns)
- type(stochy_internal_state)          :: gis_stochy
- integer,intent(in)::   npatterns
  integer,intent(in)::   blksz(:)
+ real(kind=kind_dbl_prec) :: pattern_sppt(:,:)
+ real(kind=kind_dbl_prec) :: pattern_spp(:,:,:)
 
- integer n
+ integer n, n_sppt, n_spp, npat, nfld
 
- real(kind=kind_dbl_prec), allocatable, dimension(:,:,:) :: workg
- real (kind=kind_dbl_prec)   glolal(lonf,gis_stochy%lats_node_a,npatterns)
- real(kind=kind_dbl_prec) :: pattern_3d(gis_stochy%nx,gis_stochy%ny,npatterns)
+ real(kind=kind_dbl_prec), allocatable, dimension(:,:,:) :: flnev, flnod, wrk2d, glolal, workg
 
- allocate(workg(lonf,latg,npatterns))
- do n=1,npatterns
-    call patterngenerator_advance(rpattern(n),1,.false.)
+ ! spectral coefficients of the advanced patterns, SPPT first
+ n_sppt = 0; n_spp = 0
+ if (adv_sppt) n_sppt = nsppt
+ if (adv_spp)  n_spp  = nspp
+ npat = n_sppt + n_spp
+ allocate(flnev(len_trie_ls,2,npat), flnod(len_trio_ls,2,npat))
+ do n=1,n_sppt
+    call patterngenerator_advance(rpattern_sppt(n),1,.false.)
+    flnev(:,:,n) = rpattern_sppt(n)%spec_e(:,:,1)
+    flnod(:,:,n) = rpattern_sppt(n)%spec_o(:,:,1)
  enddo
- call scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,glolal)
+ do n=1,n_spp
+    call patterngenerator_advance(rpattern_spp(n),1,.false.)
+    flnev(:,:,n_sppt+n) = rpattern_spp(n)%spec_e(:,:,1)
+    flnod(:,:,n_sppt+n) = rpattern_spp(n)%spec_o(:,:,1)
+ enddo
 
- ! one exchange for all patterns
- call exchange_rows(glolal,gis_stochy,npatterns,workg)
+ allocate(wrk2d(lonf,gis_stochy%lats_node_a,npat))
+ call scalarspect_to_gaugrid(flnev,flnod,npat,gis_stochy,wrk2d)
+
+ ! one field for the sum of the SPPT patterns, then one for each SPP pattern
+ nfld = min(n_sppt,1) + n_spp
+ allocate(glolal(lonf,gis_stochy%lats_node_a,nfld))
+ if (n_sppt > 0) then
+    glolal(:,:,1) = 0.
+    do n=1,n_sppt
+       glolal(:,:,1) = glolal(:,:,1) + wrk2d(:,:,n)
+    enddo
+ endif
+ glolal(:,:,nfld-n_spp+1:nfld) = wrk2d(:,:,n_sppt+1:npat)
+
+ allocate(workg(lonf,latg,nfld))
+ call exchange_rows(glolal,gis_stochy,nfld,workg)
 
 ! interpolate to cube grid
- do n=1,npatterns
-   call interp_to_cells(workg(:,:,n),gis_stochy,blksz,pattern_3d(:,:,n))
+ if (n_sppt > 0) call interp_to_cells(workg(:,:,1),gis_stochy,gis_stochy%len,pattern_sppt)
+ do n=1,n_spp
+   call interp_to_cells(workg(:,:,nfld-n_spp+n),gis_stochy,blksz,pattern_spp(:,:,n))
  enddo
- deallocate(workg)
+ deallocate(flnev,flnod,wrk2d,glolal,workg)
 
-end subroutine get_random_pattern_spp
+end subroutine get_random_patterns
 
 !>@brief The subroutine 'getnoise' is getnoise of stochy_patterngenerator_mod, computing only the
 !! gaussian random numbers of the spectral coefficients used by this task
@@ -190,26 +179,21 @@ end subroutine get_random_pattern_spp
 
 !>@brief The subroutine 'scalarspect_to_gaugrid' converts scalar spherical harmonics to a scalar on a gaussian grid
 !>@details This subroutine is for a 2-D (lat-lon) scalar field
-subroutine scalarspect_to_gaugrid(rpattern,npatterns,gis_stochy,datag)
+subroutine scalarspect_to_gaugrid(flnev,flnod,npatterns,gis_stochy,datag)
 !\callgraph
 
       implicit none
-      type(random_pattern),        intent(in)  :: rpattern(npatterns)
-      type(stochy_internal_state), intent(in)  :: gis_stochy
       integer                 ,    intent(in)  :: npatterns
+      real(kind=kind_dbl_prec),    intent(in)  :: flnev(len_trie_ls,2,npatterns)
+      real(kind=kind_dbl_prec),    intent(in)  :: flnod(len_trio_ls,2,npatterns)
+      type(stochy_internal_state), intent(in)  :: gis_stochy
       real(kind=kind_dbl_prec),    intent(out) :: datag(lonf,gis_stochy%lats_node_a,npatterns)
 ! local vars
-      real(kind=kind_dbl_prec) flnev(len_trie_ls,2,npatterns)
-      real(kind=kind_dbl_prec) flnod(len_trio_ls,2,npatterns)
       real(kind=kind_dbl_prec) for_gr_a_1(gis_stochy%lon_dim_a,npatterns,gis_stochy%lats_dim_a)
       real(kind=kind_dbl_prec) for_gr_a_2(lonf,npatterns,gis_stochy%lats_dim_a)
       integer              i,n
       integer              lan,lat
       if (.not. allocated(lat_needed)) call init_exchange(gis_stochy)
-      do n=1,npatterns
-         flnev(:,:,n) = rpattern(n)%spec_e(:,:,1)
-         flnod(:,:,n) = rpattern(n)%spec_o(:,:,1)
-      enddo
       call spec_to_four_mpas(flnev, flnod, &
                   gis_stochy%plnev_a,gis_stochy%plnod_a,&
                   gis_stochy%ls_node, &

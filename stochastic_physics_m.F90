@@ -14,7 +14,6 @@ private
 
 public :: init_stochastic_physics
 public :: run_stochastic_physics
-public :: run_stochastic_physics_spp
 public :: spp_pattern_levels
 
 contains
@@ -187,14 +186,14 @@ if (is_rootpe()) print*, 'exit init_stochastic_physics, iret:', iret
 #endif
 end subroutine init_stochastic_physics
 
-subroutine run_stochastic_physics(levs, kdt, blksz, sppt_wts, iret)
+subroutine run_stochastic_physics(levs, kdt, blksz, sppt_wts, spp_pattern, iret, spp_updated)
 !subroutine run_stochastic_physics(levs, kdt, blksz, sppt_wts, sppt_wts_gg, iret)
 
 !\callgraph
 !use stochy_internal_state_mod
 use stochy_data_mod, only : nshum,rpattern_sppt,nsppt, gis_stochy,vfact_sppt 
-use get_stochy_pattern_mpas_mod,only : get_random_pattern_scalar
-use stochy_namelist_def, only : do_sppt,nssppt,sppt_logit 
+use get_stochy_pattern_mpas_mod,only : get_random_patterns
+use stochy_namelist_def, only : do_sppt,nssppt,sppt_logit,do_spp,nsspp
 use mpi_wrapper, only: is_rootpe
 implicit none
 
@@ -203,6 +202,8 @@ integer,                  intent(in) :: levs, kdt
 integer,                  intent(in) :: blksz(:)
 integer,                  intent(out) :: iret 
 real(kind=RKIND), intent(inout) :: sppt_wts(:,:)
+real(kind_dbl_prec), intent(inout) :: spp_pattern(:,:,:)
+logical, intent(out) :: spp_updated
 !real(kind=RKIND), intent(inout) :: sppt_wts_gg(:,:)  
 
 real(kind_dbl_prec),allocatable :: tmp_wts(:,:)
@@ -212,7 +213,9 @@ integer j,ierr,i
 integer :: nblks, length
 logical :: do_advance_pattern
 
-if (.NOT. do_sppt) return
+iret = 0
+spp_updated = .false.
+if (.NOT. do_sppt .AND. .NOT. do_spp) return
 
 ! Update number of threads in shared variables in spectral_layout_mod and set block-related variables
 nblks = size(blksz)
@@ -225,61 +228,40 @@ if (is_rootpe()) then
 endif
 #endif
 
-iret = 1
+! the SPPT pattern every nssppt and the SPP patterns every nsspp time steps, generated together
+do_advance_pattern = .false.
+if (do_sppt) do_advance_pattern = mod(kdt,nssppt) == 1 .or. nssppt == 1
+if (do_spp) spp_updated = mod(kdt,nsspp) == 1 .or. nsspp == 1
+if (do_sppt .and. .not. do_advance_pattern) iret = 1
+if (.not. do_advance_pattern .and. .not. spp_updated) return
+
 allocate(tmp_wts(gis_stochy%nx,gis_stochy%ny))
-if (do_sppt) then
-   if (mod(kdt,nssppt) == 1 .or. nssppt == 1) then
+call get_random_patterns(do_advance_pattern,spp_updated,gis_stochy,blksz,tmp_wts,spp_pattern)
+if (do_advance_pattern) then
 #ifdef STOCH_PHYS_DIAG
-     if (is_rootpe()) print*, 'advance pattern', kdt, nssppt
+   if (is_rootpe()) print*, 'advance pattern', kdt, nssppt
 #endif
-!      call get_random_pattern_scalar(rpattern_sppt,nsppt,gis_stochy,tmp_wts,sppt_wts_gg)
-      call get_random_pattern_scalar(rpattern_sppt,nsppt,gis_stochy,tmp_wts)
-      length=blksz(1)
-      DO k=1,levs
-         ! levels with the same vertical factor have the same pattern
-         if (k > 1) then
-            if (vfact_sppt(k) == vfact_sppt(k-1)) then
-               sppt_wts(k,1:length) = sppt_wts(k-1,1:length)
-               cycle
-            endif
+   length=blksz(1)
+   DO k=1,levs
+      ! levels with the same vertical factor have the same pattern
+      if (k > 1) then
+         if (vfact_sppt(k) == vfact_sppt(k-1)) then
+            sppt_wts(k,1:length) = sppt_wts(k-1,1:length)
+            cycle
          endif
+      endif
 !$omp parallel do private(i,w)
-         DO i=1,length
-            w=tmp_wts(i,1)*vfact_sppt(k)
-            if (sppt_logit) w = (2./(1.+exp(w)))-1.
-            w = w+1.0
-            sppt_wts(k,i) = real(w,kind=RKIND)
-         ENDDO
+      DO i=1,length
+         w=tmp_wts(i,1)*vfact_sppt(k)
+         if (sppt_logit) w = (2./(1.+exp(w)))-1.
+         w = w+1.0
+         sppt_wts(k,i) = real(w,kind=RKIND)
       ENDDO
-      iret = 0
-   endif
+   ENDDO
 endif
 deallocate(tmp_wts)
 
 end subroutine run_stochastic_physics
-
-!>@brief The subroutine 'run_stochastic_physics_spp' advances the SPP patterns
-!! every nsspp time steps and returns them on the target grid
-subroutine run_stochastic_physics_spp(kdt, blksz, spp_pattern, spp_updated)
-
-use stochy_data_mod, only : rpattern_spp,nspp,gis_stochy
-use get_stochy_pattern_mpas_mod, only : get_random_pattern_spp
-use stochy_namelist_def, only : do_spp,nsspp
-implicit none
-
-integer,              intent(in)    :: kdt
-integer,              intent(in)    :: blksz(:)
-real(kind_dbl_prec),  intent(inout) :: spp_pattern(:,:,:)
-logical,              intent(out)   :: spp_updated
-
-spp_updated = .false.
-if (.NOT. do_spp) return
-if (mod(kdt,nsspp) /= 1 .and. nsspp /= 1) return
-
-call get_random_pattern_spp(rpattern_spp,nspp,gis_stochy,blksz,spp_pattern)
-spp_updated = .true.
-
-end subroutine run_stochastic_physics_spp
 
 !>@brief The subroutine 'spp_pattern_levels' tapers, clips, and scales the SPP
 !! pattern of variable v and stores it on the model levels

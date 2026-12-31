@@ -67,7 +67,6 @@ module mpas_stochastic_physics
   public stochastic_physics_pattern_init
   public stochastic_physics_pattern_adv
   public stochastic_physics_pattern_apply
-  public stochastic_physics_spp_adv
   public dosppt
   public dospp
 
@@ -226,9 +225,9 @@ module mpas_stochastic_physics
       stop trim(msg)
     endif
 
+    allocate(spp_pattern(maxblk, 1, n_var_spp))
     if (do_spp_config) then
       if (n_var_spp > 0) then
-        allocate(spp_pattern(maxblk, 1, n_var_spp))
         do i = 1, n_var_spp
           call mpas_log_write('    SPP pattern $i: ' // trim(spp_var_list(i)) // &
                               ', prt = $r, cutoff = $r, tau = $r, lscale = $r', intArgs=(/i/), &
@@ -297,13 +296,16 @@ module mpas_stochastic_physics
    !-----------------------------------------------------------------------
   subroutine stochastic_physics_pattern_adv (domain, ts_ct)
 
-    use stochastic_physics_m,  only: run_stochastic_physics
+    use stochastic_physics_m,  only: run_stochastic_physics, spp_pattern_levels
     implicit none
 
     type(domain_type),intent(inout):: domain
     integer, intent(in) :: ts_ct
 
     integer :: iret
+    real(kind=RKIND), dimension(:,:), pointer:: stoch_pat_spp
+    logical :: spp_updated
+    integer :: v
 
     type(block_type),pointer:: block
     integer :: k, kdt, i, j
@@ -337,7 +339,7 @@ module mpas_stochastic_physics
       call mpas_log_write('--- There are more than one block in this MPI rank! pid = $i', intArgs=(/pid/), messageType=MPAS_LOG_WARN)
     endif
 
-    call run_stochastic_physics(nVertLevels, ts_ct, blksz, stoch_pat_sppt, iret)
+    call run_stochastic_physics(nVertLevels, ts_ct, blksz, stoch_pat_sppt, spp_pattern, iret, spp_updated)
 !    call run_stochastic_physics(nVertLevels, ts_ct, blksz, st_pat, stoch_pat_gg, iret)
     if (iret /= 0) then ! if pattern is not advanced (updated)
       write(msg, '("Pattern advancement failed:  iret = ", I0, A, "Stopping.")') &
@@ -346,38 +348,15 @@ module mpas_stochastic_physics
       stop trim(msg)
     endif
 
+    ! copy the SPP pattern of each scheme to its field stoch_pattern_spp_<scheme>
+    if (spp_updated) then
+      do v = 1, n_var_spp
+        call mpas_pool_get_array(diag_physics, 'stoch_pattern_spp_' // trim(spp_var_list(v)), stoch_pat_spp)
+        call spp_pattern_levels(v, nVertLevels, nCellsSolve, spp_pattern(:,1,v), stoch_pat_spp)
+      enddo
+    endif
+
   end subroutine stochastic_physics_pattern_adv
-
-   !***********************************************************************
-   !
-   !  routine stochastic_physics_spp_adv
-   !
-   !> \brief   SPP pattern advance routine
-   !> \details
-   !>  This routine advances the SPP patterns and copies the pattern of
-   !>  each SPP scheme to its field stoch_pattern_spp_<scheme> in diag_physics.
-   !
-   !-----------------------------------------------------------------------
-  subroutine stochastic_physics_spp_adv (ts_ct)
-
-    use stochastic_physics_m,  only: run_stochastic_physics_spp, spp_pattern_levels
-    implicit none
-
-    integer, intent(in) :: ts_ct
-
-    real(kind=RKIND), dimension(:,:), pointer:: stoch_pat_spp
-    logical :: spp_updated
-    integer :: v
-
-    call run_stochastic_physics_spp(ts_ct, blksz, spp_pattern, spp_updated)
-    if (.not. spp_updated) return
-
-    do v = 1, n_var_spp
-      call mpas_pool_get_array(diag_physics, 'stoch_pattern_spp_' // trim(spp_var_list(v)), stoch_pat_spp)
-      call spp_pattern_levels(v, nVertLevels, nCellsSolve, spp_pattern(:,1,v), stoch_pat_spp)
-    enddo
-
-  end subroutine stochastic_physics_spp_adv
 
    !***********************************************************************
    !
