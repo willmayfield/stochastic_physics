@@ -55,6 +55,7 @@ module mpas_stochastic_physics
   character(len=tend_name_len), allocatable, target, dimension(:) :: &
     tends_to_perturb_sppt_phys, tends_to_perturb_sppt_prog
   logical :: sppt_setup_complete = .false.
+  integer :: k_sppt_bot, k_sppt_top  ! the SPPT pattern is exactly 1 outside these levels
   logical :: sppt_apply_logged(2) = .false.
 
   integer, save :: nblks
@@ -473,7 +474,8 @@ module mpas_stochastic_physics
     real(kind=RKIND), dimension(nVertLevels,nCells) :: stoch_pattern
 
     ! halo values of the perturbed tendencies are replaced by halo exchanges or not used
-    tendency(:,1:nCellsSolve) = tendency(:,1:nCellsSolve)*stoch_pattern(:,1:nCellsSolve)
+    tendency(k_sppt_bot:k_sppt_top,1:nCellsSolve) = &
+      tendency(k_sppt_bot:k_sppt_top,1:nCellsSolve)*stoch_pattern(k_sppt_bot:k_sppt_top,1:nCellsSolve)
 
   end subroutine apply_pattern
 
@@ -491,10 +493,12 @@ module mpas_stochastic_physics
   !-----------------------------------------------------------------------
   subroutine setup_sppt_mpas()
 
+    use stochy_data_mod, only: vfact_sppt
+
     character(len=tend_name_len), allocatable, dimension(:) :: tend_names_all_categ
     character(len=tend_name_len) :: tend_name
     character(len=:), allocatable :: stoch_scheme_name, tend_names_str
-    integer :: i, indx_phys, indx_prog
+    integer :: i, k, indx_phys, indx_prog
     real(kind=RKIND), dimension(:,:), pointer:: tend_array 
     logical :: sppt_tend_is_valid
     logical, allocatable, dimension(:) :: keep_mask_phys, keep_mask_prog
@@ -622,6 +626,18 @@ module mpas_stochastic_physics
          'Tendencies in the prognostic category to be perturbed by ' // &
          trim(stoch_scheme_name) // ' are: ')
     call mpas_log_write('    ' // trim(tends_to_perturb_sppt_prog_str))
+!
+! Find the levels where the SPPT vertical factor is nonzero.  Elsewhere the
+! pattern is exactly 1, so the tendencies there are not multiplied.
+!
+    k_sppt_bot = nVertLevels + 1
+    k_sppt_top = 0
+    do k = 1, nVertLevels
+      if (vfact_sppt(k) /= 0.0) then
+        k_sppt_bot = min(k_sppt_bot, k)
+        k_sppt_top = k
+      endif
+    enddo
 
     call mpas_log_write( &
          'Done setting up ' // trim(stoch_scheme_name) // '-associated variables.')
